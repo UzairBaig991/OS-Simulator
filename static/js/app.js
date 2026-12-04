@@ -2,6 +2,9 @@ const $ = (id) => document.getElementById(id);
 const resourceHistory = [];
 let selectedChart = "cpu";
 const activeResourceAlerts = new Set();
+const DEFAULT_ALERT_THRESHOLDS = { cpu: 85, memory: 90, disk: 90 };
+let resourceThresholds = { ...DEFAULT_ALERT_THRESHOLDS };
+let latestStats = null;
 let currentProcesses = [];
 let lastSimulationResults = null;
 let monitorTimer = null;
@@ -31,6 +34,41 @@ function formatBytes(bytes) {
     return `${value.toFixed(unit > 1 ? 1 : 0)} ${units[unit]}`;
 }
 
+function showToast(message, kind = "success") {
+    const stack = $("toastStack");
+    if (!stack || kind === "info") return;
+    const toast = document.createElement("article");
+    toast.className = `toast toast-${kind}`;
+    toast.setAttribute("role", "status");
+    const icon = document.createElement("span");
+    icon.className = "toast-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = kind === "error" ? "!" : kind === "warning" ? "⚠" : "✓";
+    const content = document.createElement("span");
+    content.className = "toast-copy";
+    const title = document.createElement("strong");
+    title.textContent = kind === "error" ? "Needs attention" : kind === "warning" ? "Check this result" : "All set";
+    const detail = document.createElement("small");
+    detail.textContent = message;
+    content.append(title, detail);
+    const close = document.createElement("button");
+    close.className = "toast-dismiss";
+    close.type = "button";
+    close.setAttribute("aria-label", "Dismiss notification");
+    close.textContent = "×";
+    toast.append(icon, content, close);
+    stack.prepend(toast);
+    const dismiss = () => {
+        if (toast.classList.contains("toast-leaving")) return;
+        toast.classList.add("toast-leaving");
+        window.setTimeout(() => toast.remove(), 220);
+    };
+    close.addEventListener("click", dismiss);
+    window.setTimeout(dismiss, 5200);
+    while (stack.children.length > 3) stack.lastElementChild.remove();
+    requestAnimationFrame(() => toast.classList.add("toast-visible"));
+}
+
 function appendLog(message, kind = "info") {
     const log = $("systemLog");
     if (!log) return;
@@ -45,6 +83,7 @@ function appendLog(message, kind = "info") {
     log.append(row);
     while (log.children.length > 30) log.firstElementChild.remove();
     log.scrollTop = log.scrollHeight;
+    showToast(message, kind);
 }
 
 async function fetchJSON(url, options) {
@@ -68,9 +107,9 @@ function setSystemStatus(online) {
 
 function updateResourceHealth(data) {
     const conditions = [
-        ["CPU", Number(data.cpu) >= 85, `${Number(data.cpu).toFixed(0)}%`],
-        ["Memory", Number(data.memory) >= 90, `${Number(data.memory).toFixed(0)}%`],
-        ["Disk", Number(data.disk) >= 90, `${Number(data.disk).toFixed(0)}%`]
+        ["CPU", Number(data.cpu) >= resourceThresholds.cpu, `${Number(data.cpu).toFixed(0)}%`],
+        ["Memory", Number(data.memory) >= resourceThresholds.memory, `${Number(data.memory).toFixed(0)}%`],
+        ["Disk", Number(data.disk) >= resourceThresholds.disk, `${Number(data.disk).toFixed(0)}%`]
     ];
     conditions.forEach(([name, warning, reading]) => {
         const wasActive = activeResourceAlerts.has(name);
@@ -85,9 +124,74 @@ function updateResourceHealth(data) {
     indicator.innerHTML = `<i></i> ${hasAlerts ? `High ${[...activeResourceAlerts].join(" · ")} usage` : "Resources healthy"}`;
 }
 
+function loadAlertThresholds() {
+    try {
+        const saved = JSON.parse(localStorage.getItem("os-simulator-alert-thresholds") || "null");
+        if (saved && ["cpu", "memory", "disk"].every(key => Number.isInteger(saved[key]) && saved[key] >= 50 && saved[key] <= 100)) {
+            resourceThresholds = saved;
+        }
+    } catch (error) {
+        console.warn("Could not restore alert thresholds:", error);
+    }
+    $("cpuThreshold").value = resourceThresholds.cpu;
+    $("memoryThreshold").value = resourceThresholds.memory;
+    $("diskThreshold").value = resourceThresholds.disk;
+}
+
+function saveAlertThresholds(reset = false) {
+    const next = reset ? { ...DEFAULT_ALERT_THRESHOLDS } : {
+        cpu: Number($("cpuThreshold").value),
+        memory: Number($("memoryThreshold").value),
+        disk: Number($("diskThreshold").value)
+    };
+    if (Object.values(next).some(value => !Number.isInteger(value) || value < 50 || value > 100)) {
+        $("thresholdStatus").textContent = "Enter whole-number thresholds from 50% to 100%.";
+        return;
+    }
+    resourceThresholds = next;
+    $("cpuThreshold").value = next.cpu;
+    $("memoryThreshold").value = next.memory;
+    $("diskThreshold").value = next.disk;
+    try {
+        localStorage.setItem("os-simulator-alert-thresholds", JSON.stringify(next));
+        $("thresholdStatus").textContent = reset ? "Default thresholds restored." : "Thresholds saved on this device.";
+    } catch (error) {
+        $("thresholdStatus").textContent = "Thresholds active for this session.";
+    }
+    appendLog(`Resource alert thresholds updated: CPU ${next.cpu}%, memory ${next.memory}%, disk ${next.disk}%.`, "info");
+    if (latestStats) updateResourceHealth(latestStats);
+}
+
+function applyAccentTheme(theme, save = false) {
+    const allowedThemes = ["mint", "ocean", "violet"];
+    const selected = allowedThemes.includes(theme) ? theme : "mint";
+    document.body.dataset.accent = selected;
+    $("accentTheme").value = selected;
+    if (!save) return;
+    try {
+        localStorage.setItem("os-simulator-accent", selected);
+        $("appearanceStatus").textContent = `${$("accentTheme").selectedOptions[0].text} saved on this device.`;
+    } catch (error) {
+        $("appearanceStatus").textContent = "Accent applied for this session.";
+    }
+}
+
+function loadAccentTheme() {
+    try {
+        const saved = localStorage.getItem("os-simulator-accent");
+        applyAccentTheme(saved || "mint");
+        if (saved && ["mint", "ocean", "violet"].includes(saved)) {
+            $("appearanceStatus").textContent = `${$("accentTheme").selectedOptions[0].text} loaded from this device.`;
+        }
+    } catch (error) {
+        applyAccentTheme("mint");
+    }
+}
+
 async function loadStats() {
     try {
         const data = await fetchJSON("/api/stats");
+        latestStats = data;
         updateResourceHealth(data);
         const cpu = Number(data.cpu);
         const memory = Number(data.memory);
@@ -122,11 +226,20 @@ async function loadStats() {
             ? Math.max(0, (Number(data.disk_read) - previous.diskRead) / elapsed) : 0;
         const diskWriteRate = previous && Number.isFinite(Number(data.disk_write))
             ? Math.max(0, (Number(data.disk_write) - previous.diskWrite) / elapsed) : 0;
+        const networkReceiveRate = previous && Number.isFinite(Number(data.network_recv))
+            ? Math.max(0, (Number(data.network_recv) - previous.networkRecv) / elapsed) : 0;
+        const networkSendRate = previous && Number.isFinite(Number(data.network_sent))
+            ? Math.max(0, (Number(data.network_sent) - previous.networkSend) / elapsed) : 0;
+        $("networkRate").textContent = `${formatBytes(networkReceiveRate)}/s · ${formatBytes(networkSendRate)}/s`;
         resourceHistory.push({
             time: sampledAt, cpu: cpu || 0, memory: memory || 0,
             uptime: Number(data.uptime) || 0,
             processes: Number(data.processes) || 0,
             diskRead: Number(data.disk_read) || 0, diskWrite: Number(data.disk_write) || 0,
+            diskReadRate, diskWriteRate,
+            networkRecv: Number(data.network_recv) || 0, networkSend: Number(data.network_sent) || 0,
+            networkReceiveRate, networkSendRate,
+            cores: Array.isArray(data.cpu_per_core) ? data.cpu_per_core.map(Number) : [],
             diskRate: diskReadRate + diskWriteRate
         });
         if (resourceHistory.length > 30) resourceHistory.shift();
@@ -168,26 +281,52 @@ function drawResourceChart() {
 
     const width = bounds.width;
     const height = bounds.height;
+    if (!width || !height) return;
     const left = 48;
     const right = width - 10;
     const top = 16;
     const bottom = height - 26;
     context.clearRect(0, 0, width, height);
     $("chartEmpty").classList.toggle("hidden", resourceHistory.length > 0);
+    const palette = ["#39a4ff", "#19d999", "#bd83ff", "#ffc45a", "#ff718e", "#62d9e8", "#89a7ff", "#c1e267", "#ff9b58", "#e77ee2", "#59c6a6", "#e6d06a"];
+    const coreCount = Math.max(1, ...(latestStats?.cpu_per_core || []).map((_, index) => index + 1));
     const chartConfig = {
-        cpu: { key: "cpu", title: "CPU utilization", color: "#289bff", unit: "%", max: 100 },
-        memory: { key: "memory", title: "Memory usage", color: "#16d996", unit: "%", max: 100 },
-        processes: { key: "processes", title: "Active processes", color: "#ae70ff", unit: "", max: null },
-        disk: { key: "diskRate", title: "Disk I/O throughput", color: "#ffb642", unit: " MB/s", max: null }
+        cpu: { title: "CPU utilization", unit: "%", max: 100, series: [{ key: "cpu", label: "Total CPU", color: "#289bff" }] },
+        memory: { title: "Memory usage", unit: "%", max: 100, series: [{ key: "memory", label: "Memory", color: "#16d996" }] },
+        processes: { title: "Active processes", unit: "", max: null, series: [{ key: "processes", label: "Processes", color: "#ae70ff" }] },
+        disk: { title: "Disk I/O throughput", unit: "MB/s", rate: true, max: null, series: [
+            { key: "diskReadRate", label: "Read", color: "#ffb642" },
+            { key: "diskWriteRate", label: "Write", color: "#f273ae" }
+        ] },
+        cores: { title: "Per-core CPU load", unit: "%", max: 100, series: Array.from({ length: coreCount }, (_, index) => ({ key: `core-${index}`, label: `Core ${index + 1}`, color: palette[index % palette.length] })) },
+        network: { title: "Network throughput", unit: "MB/s", rate: true, max: null, series: [
+            { key: "networkReceiveRate", label: "Receive", color: "#39a4ff" },
+            { key: "networkSendRate", label: "Send", color: "#19d999" }
+        ] }
     }[selectedChart];
     $("chartTitle").textContent = chartConfig.title;
     $("resourceChart").setAttribute("aria-label", `Live ${chartConfig.title.toLowerCase()} over the last minute`);
-    let values = resourceHistory.map(point => selectedChart === "disk" ? point.diskRate / (1024 * 1024) : point[chartConfig.key]);
-    const maxValue = chartConfig.max || Math.max(selectedChart === "disk" ? 1 : 4, ...values) * 1.15;
-    const axisMax = chartConfig.max || Math.max(1, Math.ceil(maxValue));
-    $("chartCurrent").textContent = values.length
-        ? `${chartConfig.title}: ${selectedChart === "disk" ? `${values[values.length - 1].toFixed(2)} MB/s` : `${values[values.length - 1].toFixed(selectedChart === "processes" ? 0 : 1)}${chartConfig.unit}`}`
-        : "Waiting for readings";
+    const seriesValues = chartConfig.series.map(series => resourceHistory.map(point => {
+        const value = series.key.startsWith("core-") ? (point.cores[Number(series.key.slice(5))] || 0) : (point[series.key] || 0);
+        return chartConfig.rate ? value / (1024 * 1024) : value;
+    }));
+    const peak = Math.max(0, ...seriesValues.flat());
+    const axisMax = chartConfig.max || (chartConfig.rate ? Math.max(0.1, Math.ceil(peak * 10) / 10) : Math.max(1, Math.ceil(peak * 1.15)));
+    const latestValues = seriesValues.map(values => values[values.length - 1] || 0);
+    let currentText = "Waiting for readings";
+    if (resourceHistory.length && selectedChart === "cores") {
+        const average = latestValues.reduce((sum, value) => sum + value, 0) / latestValues.length;
+        currentText = `${latestValues.length} cores · ${average.toFixed(1)}% average · ${Math.max(...latestValues).toFixed(1)}% peak`;
+    } else if (resourceHistory.length && (selectedChart === "disk" || selectedChart === "network")) {
+        currentText = `${chartConfig.title}: ${chartConfig.series.map((series, index) => `${series.label} ${formatBytes(latestValues[index] * 1024 * 1024)}/s`).join(" · ")}`;
+    } else if (resourceHistory.length) {
+        currentText = `${chartConfig.title}: ${latestValues[0].toFixed(selectedChart === "processes" ? 0 : 1)}${chartConfig.unit}`;
+    }
+    $("chartCurrent").textContent = currentText;
+    const legendSeries = chartConfig.series.length > 18
+        ? [...chartConfig.series.slice(0, 18), { label: `+${chartConfig.series.length - 18} cores`, color: "#7180a3" }]
+        : chartConfig.series;
+    $("chartLegend").innerHTML = legendSeries.map(series => `<span><i style="background:${series.color}"></i>${escapeHTML(series.label)}</span>`).join("");
 
     context.font = "10px DM Sans, Segoe UI, sans-serif";
     context.textAlign = "right";
@@ -204,49 +343,47 @@ function drawResourceChart() {
         context.stroke();
         context.fillStyle = "#9aa6cf";
         const label = chartConfig.unit === "%" ? `${Math.round(value)}%`
-            : selectedChart === "disk" ? `${value.toFixed(1)}` : `${Math.round(value)}`;
+            : chartConfig.rate ? `${value.toFixed(1)}` : `${Math.round(value)}`;
         context.fillText(label, left - 9, y);
     }
 
     if (!resourceHistory.length) return;
-    const points = values.map((value, index) => ({
-        x: values.length === 1 ? (left + right) / 2 : left + index / (values.length - 1) * (right - left),
-        y: bottom - Math.max(0, Math.min(axisMax, value)) / axisMax * (bottom - top)
-    }));
-    const gradient = context.createLinearGradient(0, top, 0, bottom);
-    gradient.addColorStop(0, `${chartConfig.color}66`);
-    gradient.addColorStop(1, `${chartConfig.color}03`);
-    context.beginPath();
-    context.moveTo(points[0].x, bottom);
-    points.forEach(point => context.lineTo(point.x, point.y));
-    context.lineTo(points[points.length - 1].x, bottom);
-    context.closePath();
-    context.fillStyle = gradient;
-    context.fill();
-
-    context.beginPath();
-    points.forEach((point, index) => {
-        if (index === 0) context.moveTo(point.x, point.y);
-        else context.lineTo(point.x, point.y);
-    });
-    context.strokeStyle = chartConfig.color;
-    context.lineWidth = 2.5;
-    context.lineJoin = "round";
-    context.lineCap = "round";
-    context.shadowColor = `${chartConfig.color}80`;
-    context.shadowBlur = 8;
-    context.stroke();
-    context.shadowBlur = 0;
-    const markerStep = Math.max(1, Math.floor(points.length / 12));
-    points.forEach((point, index) => {
-        if (index % markerStep !== 0 && index !== points.length - 1) return;
+    const allPoints = seriesValues.map((values, seriesIndex) => {
+        const points = values.map((value, index) => ({
+            x: values.length === 1 ? (left + right) / 2 : left + index / (values.length - 1) * (right - left),
+            y: bottom - Math.max(0, Math.min(axisMax, value)) / axisMax * (bottom - top)
+        }));
+        const color = chartConfig.series[seriesIndex].color;
+        if (seriesValues.length === 1) {
+            const gradient = context.createLinearGradient(0, top, 0, bottom);
+            gradient.addColorStop(0, `${color}66`);
+            gradient.addColorStop(1, `${color}03`);
+            context.beginPath();
+            context.moveTo(points[0].x, bottom);
+            points.forEach(point => context.lineTo(point.x, point.y));
+            context.lineTo(points[points.length - 1].x, bottom);
+            context.closePath();
+            context.fillStyle = gradient;
+            context.fill();
+        }
         context.beginPath();
-        context.arc(point.x, point.y, index === points.length - 1 ? 3.5 : 2.5, 0, Math.PI * 2);
-        context.fillStyle = chartConfig.color;
-        context.fill();
-        context.strokeStyle = "#f2f5ff";
-        context.lineWidth = 1;
+        points.forEach((point, index) => index ? context.lineTo(point.x, point.y) : context.moveTo(point.x, point.y));
+        context.strokeStyle = color;
+        context.lineWidth = seriesValues.length > 1 ? 1.5 : 2.5;
+        context.lineJoin = "round";
+        context.lineCap = "round";
         context.stroke();
+        if (seriesValues.length <= 18) {
+            const point = points[points.length - 1];
+            context.beginPath();
+            context.arc(point.x, point.y, 2.5, 0, Math.PI * 2);
+            context.fillStyle = color;
+            context.fill();
+            context.strokeStyle = "#f2f5ff";
+            context.lineWidth = 1;
+            context.stroke();
+        }
+        return points;
     });
 
     context.textAlign = "center";
@@ -256,7 +393,7 @@ function drawResourceChart() {
     for (let index = 0; index < ticks; index += 1) {
         const pointIndex = ticks === 1 ? resourceHistory.length - 1 : Math.round(index / (ticks - 1) * (resourceHistory.length - 1));
         const point = resourceHistory[pointIndex];
-        const x = points[pointIndex].x;
+        const x = allPoints[0][pointIndex].x;
         context.beginPath(); context.moveTo(x, top); context.lineTo(x, bottom); context.strokeStyle = "#ffffff0b"; context.stroke();
         context.fillText(new Date(point.time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }), x, bottom + 7);
     }
@@ -522,6 +659,39 @@ const viewDescriptions = {
     starvation: "Explore aging and fairness for processes waiting on CPU time.",
     system: "Review live host resource and operating system telemetry."
 };
+const quickCommands = [
+    ...Object.entries(viewLabels).map(([view, label]) => ({
+        label, detail: viewDescriptions[view] || `Open the ${label.toLowerCase()} workspace`, category: "Module", view
+    })),
+    { label: "Compare CPU algorithms", detail: "Run all 12 scheduling policies on the current workload", category: "Action", action: "compare-cpu" },
+    { label: "Refresh live system data", detail: "Update resource readings and the process list now", category: "Action", action: "refresh" }
+];
+
+function renderQuickCommands(query = "") {
+    const normalized = query.trim().toLocaleLowerCase();
+    const matches = quickCommands.filter(command => `${command.label} ${command.detail} ${command.category}`.toLocaleLowerCase().includes(normalized));
+    $("quickCommands").innerHTML = matches.length ? matches.map(command => `
+        <button class="quick-command" type="button" data-view="${command.view || ""}" data-action="${command.action || ""}">
+            <span class="quick-command-icon" aria-hidden="true">${command.category === "Module" ? "↗" : "⚡"}</span>
+            <span class="quick-command-copy"><strong>${escapeHTML(command.label)}</strong><small>${escapeHTML(command.detail)}</small></span>
+            <span class="quick-command-category">${command.category}</span>
+        </button>`).join("") : `<p class="quick-no-results">No matching modules or actions.</p>`;
+}
+
+function runQuickCommand(button) {
+    if (!button) return;
+    const dialog = $("quickDialog");
+    const { view, action } = button.dataset;
+    dialog.close();
+    if (view) switchView(view, true);
+    if (action === "compare-cpu") {
+        switchView("cpu", true);
+        compareSimulations();
+    } else if (action === "refresh") {
+        loadStats();
+        loadProcesses();
+    }
+}
 
 function switchView(view, updateHistory = false) {
     if (!viewLabels[view]) return;
@@ -843,7 +1013,7 @@ async function runSimulation() {
     $("simulationResult").innerHTML = "<p class='table-message'>Running the selected scheduling algorithm…</p>";
     try {
         const data = await requestSimulation(algorithm, jobs, quantum);
-        renderSimulation(data);
+        if ($("algorithm").value === algorithm) renderSimulation(data);
         appendLog(`${algorithm} simulation completed for ${jobs.length} processes.`, "success");
     } catch (error) {
         console.error("Simulation failed:", error);
@@ -854,7 +1024,7 @@ async function runSimulation() {
 }
 
 async function compareSimulations() {
-    const algorithms = ["FCFS", "SJF", "SRTF", "LJF", "HRRN", "Priority", "Priority Preemptive", "Aging", "Round Robin", "MLFQ"];
+    const algorithms = ["FCFS", "SJF", "SRTF", "LJF", "LRTF", "HRRN", "Priority", "Priority Preemptive", "Aging", "Round Robin", "Multilevel Queue", "MLFQ"];
     const quantum = Number($("quantum").value);
     if (!Number.isInteger(quantum) || quantum < 1 || quantum > 10000) {
         $("simulationResult").innerHTML = "<p class='table-message'>Enter a time quantum between 1 and 10,000 ms.</p>";
@@ -898,6 +1068,53 @@ async function compareSimulations() {
 document.querySelectorAll(".nav-link[data-view], .brand[data-view]").forEach(link => {
     link.addEventListener("click", event => { event.preventDefault(); switchView(link.dataset.view, true); });
 });
+document.querySelectorAll(".quick-action[data-view]").forEach(button => {
+    button.addEventListener("click", () => switchView(button.dataset.view, true));
+});
+document.querySelectorAll(".module-result, .simulation-result").forEach(result => {
+    new MutationObserver(() => {
+        result.classList.remove("result-updated");
+        requestAnimationFrame(() => result.classList.add("result-updated"));
+    }).observe(result, { childList: true });
+});
+renderQuickCommands();
+$("quickOpen").addEventListener("click", () => {
+    $("quickDialog").showModal();
+    $("quickSearch").value = "";
+    renderQuickCommands();
+    $("quickSearch").focus();
+});
+$("quickClose").addEventListener("click", () => $("quickDialog").close());
+$("quickSearch").addEventListener("input", event => renderQuickCommands(event.target.value));
+$("quickCommands").addEventListener("click", event => runQuickCommand(event.target.closest(".quick-command")));
+$("quickDialog").addEventListener("click", event => {
+    if (event.target === $("quickDialog")) $("quickDialog").close();
+});
+$("quickSearch").addEventListener("keydown", event => {
+    if (event.key === "Enter") {
+        event.preventDefault();
+        runQuickCommand($("quickCommands").querySelector(".quick-command"));
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        const buttons = [...$("quickCommands").querySelectorAll(".quick-command")];
+        if (!buttons.length) return;
+        event.preventDefault();
+        buttons[event.key === "ArrowDown" ? 0 : buttons.length - 1].focus();
+    }
+});
+$("quickCommands").addEventListener("keydown", event => {
+    if (!event.target.matches(".quick-command") || !["ArrowDown", "ArrowUp"].includes(event.key)) return;
+    const buttons = [...$("quickCommands").querySelectorAll(".quick-command")];
+    const current = buttons.indexOf(event.target);
+    const next = (current + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+    event.preventDefault();
+    buttons[next].focus();
+});
+document.addEventListener("keydown", event => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        if (!$("quickDialog").open) $("quickOpen").click();
+    }
+});
 window.addEventListener("popstate", () => switchView(viewLabels[window.location.hash.slice(1)] ? window.location.hash.slice(1) : "dashboard"));
 $("runMemory").addEventListener("click", () => submitMemory(false));
 $("compareMemory").addEventListener("click", () => submitMemory(true));
@@ -910,7 +1127,7 @@ $("runSync").addEventListener("click", submitSynchronization);
 $("resetSync").addEventListener("click", () => { $("bufferCapacity").value = 3; $("syncOperations").value = "P, P, C, P, C, C, P"; });
 $("runFiles").addEventListener("click", () => submitFileAllocation(false));
 $("compareFiles").addEventListener("click", () => submitFileAllocation(true));
-document.querySelector(".aging-link").addEventListener("click", event => { event.preventDefault(); switchView("cpu", true); $("algorithm").value = "Aging"; });
+document.querySelector(".aging-link").addEventListener("click", event => { event.preventDefault(); switchView("cpu", true); syncAlgorithmTabs("Aging"); });
 document.querySelectorAll(".chart-tab").forEach(button => {
     button.addEventListener("click", () => {
         selectedChart = button.dataset.chart;
@@ -924,20 +1141,69 @@ document.querySelectorAll(".chart-tab").forEach(button => {
 });
 $("processSearch").addEventListener("input", renderProcesses);
 $("processSort").addEventListener("change", renderProcesses);
-$("algorithm").addEventListener("change", () => {
-    const hints = {
-        "FCFS": "FCFS runs jobs in arrival order.",
-        "SJF": "SJF runs the shortest available job to completion.",
-        "SRTF": "SRTF can preempt the running job when a shorter job arrives.",
-        "LJF": "LJF runs the longest available job to completion.",
-        "HRRN": "HRRN balances waiting time and burst length using response ratio.",
-        "Priority": "Priority scheduling runs the highest-priority ready job first.",
-        "Priority Preemptive": "Preemptive priority can interrupt a job when a higher priority arrives.",
-        "Aging": "Aging raises waiting jobs’ priorities over time to reduce starvation.",
-        "Round Robin": "Round Robin rotates jobs through the ready queue using the selected quantum.",
-        "MLFQ": "MLFQ starts jobs in a high-priority queue, demotes CPU-heavy jobs, and periodically boosts all queues."
-    };
-    $("algorithmHint").textContent = hints[$("algorithm").value];
+const algorithmHints = {
+    "FCFS": "First Come, First Served runs each ready process in arrival order without preemption.",
+    "SJF": "Shortest Job First runs the available process with the smallest burst to completion.",
+    "SRTF": "Shortest Remaining Time First preempts when a newly arrived process has less work left.",
+    "LJF": "Longest Job First runs the available process with the largest burst to completion.",
+    "LRTF": "Longest Remaining Time First preempts when a new arrival has more work remaining.",
+    "HRRN": "Highest Response Ratio Next balances waiting time and burst length; the ratio is (wait + burst) ÷ burst.",
+    "Priority": "Non-preemptive Priority runs the highest-priority ready process to completion. Lower numbers mean higher priority.",
+    "Priority Preemptive": "Preemptive Priority can interrupt a running process when a higher-priority process arrives.",
+    "Aging": "Aging gradually raises waiting processes’ effective priority to reduce starvation.",
+    "Round Robin": "Round Robin gives each ready process a time slice, then moves it to the end of the queue.",
+    "Multilevel Queue": "Fixed priority bands: priorities 1–3, 4–7, and 8–10. Higher bands preempt lower bands; each band uses Round Robin.",
+    "MLFQ": "MLFQ starts processes in a high-priority queue, demotes CPU-heavy jobs, and periodically boosts all queues."
+};
+const algorithmModes = {
+    "FCFS": "NON-PREEMPTIVE", "SJF": "NON-PREEMPTIVE", "SRTF": "PREEMPTIVE",
+    "LJF": "NON-PREEMPTIVE", "LRTF": "PREEMPTIVE", "HRRN": "NON-PREEMPTIVE",
+    "Priority": "NON-PREEMPTIVE", "Priority Preemptive": "PREEMPTIVE",
+    "Aging": "STARVATION AWARE", "Round Robin": "TIME-SLICED",
+    "Multilevel Queue": "FIXED QUEUES", "MLFQ": "FEEDBACK QUEUES"
+};
+
+function syncAlgorithmTabs(algorithm, focus = false) {
+    const tabs = [...document.querySelectorAll(".algorithm-tab")];
+    const selected = tabs.find(tab => tab.dataset.algorithm === algorithm) || tabs[0];
+    const changed = $("algorithm").value !== selected.dataset.algorithm;
+    $("algorithm").value = selected.dataset.algorithm;
+    tabs.forEach(tab => {
+        const active = tab === selected;
+        tab.classList.toggle("active", active);
+        tab.setAttribute("aria-selected", String(active));
+        tab.tabIndex = active ? 0 : -1;
+    });
+    $("algorithmMode").textContent = algorithmModes[selected.dataset.algorithm];
+    $("algorithmHint").textContent = algorithmHints[selected.dataset.algorithm];
+    $("simulationResult").setAttribute("aria-labelledby", selected.id);
+    if (changed && lastSimulationResults && lastSimulationResults.algorithm !== selected.dataset.algorithm) {
+        lastSimulationResults = null;
+        $("simulationResult").innerHTML = `<div class="empty-state"><span class="empty-icon">⌁</span><strong>${escapeHTML(selected.dataset.algorithm)} selected</strong><span>Run this policy to see its timeline and performance metrics.</span></div>`;
+    }
+    if (focus) {
+        selected.focus();
+        selected.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+}
+
+$("algorithm").addEventListener("change", () => syncAlgorithmTabs($("algorithm").value));
+$("algorithmTabs").addEventListener("click", event => {
+    const tab = event.target.closest(".algorithm-tab");
+    if (tab) syncAlgorithmTabs(tab.dataset.algorithm);
+});
+$("algorithmTabs").addEventListener("keydown", event => {
+    if (!event.target.matches(".algorithm-tab")) return;
+    const tabs = [...document.querySelectorAll(".algorithm-tab")];
+    const current = tabs.indexOf(event.target);
+    let next = current;
+    if (event.key === "ArrowRight") next = (current + 1) % tabs.length;
+    else if (event.key === "ArrowLeft") next = (current - 1 + tabs.length) % tabs.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = tabs.length - 1;
+    else return;
+    event.preventDefault();
+    syncAlgorithmTabs(tabs[next].dataset.algorithm, true);
 });
 $("processTable").addEventListener("click", event => {
     const button = event.target.closest(".inspect-process");
@@ -947,6 +1213,9 @@ $("refreshButton").addEventListener("click", () => {
     loadStats();
     loadProcesses();
 });
+$("saveThresholds").addEventListener("click", () => saveAlertThresholds());
+$("resetThresholds").addEventListener("click", () => saveAlertThresholds(true));
+$("accentTheme").addEventListener("change", event => applyAccentTheme(event.target.value, true));
 $("exportProcesses").addEventListener("click", exportProcessesCSV);
 $("refreshRate").addEventListener("change", scheduleMonitor);
 $("pauseMonitor").addEventListener("click", () => {
@@ -1004,6 +1273,8 @@ try {
     workloadRestoreFailed = true;
 }
 renderWorkload(initialWorkload);
+loadAccentTheme();
+loadAlertThresholds();
 if (restoredWorkload) {
     $("workloadStatus").textContent = "Saved workload restored from this browser";
 } else if (workloadRestoreFailed) {

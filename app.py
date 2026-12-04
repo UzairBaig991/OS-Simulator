@@ -143,6 +143,42 @@ def schedule_jobs(jobs, algorithm, quantum):
                     queues[min(level + 1, 2)].append(index)
                 else:
                     queues[level].append(index)
+    elif algorithm == "Multilevel Queue":
+        queues = [[], [], []]
+        time_slice = quantum / 100
+
+        def queue_level(index):
+            priority = jobs[index]["priority"]
+            return 0 if priority <= 3 else 1 if priority <= 7 else 2
+
+        def admit_mlq():
+            while pending and pending[0][1]["arrival"] <= clock:
+                index = pending.pop(0)[0]
+                queues[queue_level(index)].append(index)
+
+        while pending or any(queues):
+            admit_mlq()
+            if not any(queues):
+                clock = float(pending[0][1]["arrival"])
+                continue
+            level = next(index for index, queue in enumerate(queues) if queue)
+            index = queues[level].pop(0)
+            duration = min(time_slice, remaining[index])
+            if pending:
+                until_arrival = pending[0][1]["arrival"] - clock
+                if 0 < until_arrival < duration:
+                    arrival_time = pending[0][1]["arrival"]
+                    highest_new_queue = min(
+                        queue_level(job_index)
+                        for job_index, job in pending
+                        if job["arrival"] == arrival_time
+                    )
+                    if highest_new_queue < level:
+                        duration = until_arrival
+            record(index, duration)
+            admit_mlq()
+            if remaining[index] > 0:
+                queues[level].append(index)
     elif algorithm == "Round Robin":
         queue = []
         time_slice = quantum / 100
@@ -168,7 +204,7 @@ def schedule_jobs(jobs, algorithm, quantum):
 
             if algorithm in {"SJF", "SRTF"}:
                 index = min(ready, key=lambda i: (remaining[i], jobs[i]["arrival"], i))
-            elif algorithm == "LJF":
+            elif algorithm in {"LJF", "LRTF"}:
                 index = min(ready, key=lambda i: (-remaining[i], jobs[i]["arrival"], i))
             elif algorithm == "HRRN":
                 def response_ratio(i):
@@ -184,7 +220,7 @@ def schedule_jobs(jobs, algorithm, quantum):
                 index = ready[0]
             ready.remove(index)
 
-            if algorithm in {"SRTF", "Priority Preemptive"}:
+            if algorithm in {"SRTF", "LRTF", "Priority Preemptive"}:
                 duration = remaining[index]
                 if pending:
                     duration = min(duration, pending[0][1]["arrival"] - clock)
@@ -514,6 +550,7 @@ def stats():
     swap = psutil.swap_memory()
     net = psutil.net_io_counters()
     disk_io = psutil.disk_io_counters()
+    cpu_per_core = psutil.cpu_percent(interval=0.2, percpu=True)
     running = 0
     thread_count = 0
     for process in psutil.process_iter(["status", "num_threads"]):
@@ -524,7 +561,8 @@ def stats():
             continue
 
     return jsonify({
-        "cpu": psutil.cpu_percent(interval=0.2),
+        "cpu": round(sum(cpu_per_core) / len(cpu_per_core), 1) if cpu_per_core else 0,
+        "cpu_per_core": [round(value, 1) for value in cpu_per_core],
         "memory": memory.percent,
         "total_memory": round(memory.total / (1024 ** 3), 2),
         "used_memory": round(memory.used / (1024 ** 3), 2),
@@ -581,8 +619,8 @@ def simulate():
 
     algorithm = data.get("algorithm", "Round Robin")
     if not isinstance(algorithm, str) or algorithm not in {
-        "FCFS", "SJF", "SRTF", "LJF", "HRRN", "Priority", "Priority Preemptive", "MLFQ",
-        "Aging", "Round Robin"
+        "FCFS", "SJF", "SRTF", "LJF", "LRTF", "HRRN", "Priority", "Priority Preemptive",
+        "Aging", "Round Robin", "MLFQ", "Multilevel Queue"
     }:
         return jsonify({"error": "Choose a supported scheduling algorithm."}), 400
     try:

@@ -8,7 +8,7 @@
     <title>OS Resource Contention Simulator</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
-<body>
+<body data-accent="mint">
 <div class="app-shell">
     <aside class="sidebar">
         <a class="brand" href="#dashboard" data-view="dashboard" aria-label="OS Simulator dashboard">
@@ -41,6 +41,7 @@
         <header class="topbar">
             <div class="breadcrumb">OS WORKSPACE <span>/</span> <b id="breadcrumbCurrent">DASHBOARD</b></div>
             <div class="topbar-right">
+                <button id="quickOpen" class="quick-open-button" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K"><span aria-hidden="true">⌕</span> Quick jump <kbd>Ctrl K</kbd></button>
                 <span id="lastUpdated" class="last-updated">Waiting for first reading</span>
                 <span id="systemStatus" class="system-status"><i></i> Connecting</span>
             </div>
@@ -89,6 +90,16 @@
             </article>
         </section>
 
+        <section class="quick-actions" data-view-page="dashboard" aria-labelledby="quickActionsTitle">
+            <div class="quick-actions-heading"><div><p class="eyebrow">QUICK START</p><h2 id="quickActionsTitle">What would you like to explore?</h2></div><span>Choose a lab to begin</span></div>
+            <div class="quick-action-grid">
+                <button class="quick-action" type="button" data-view="cpu"><span class="quick-action-icon cpu-action-icon">⌁</span><span><strong>CPU scheduling</strong><small>Compare 12 scheduling policies</small></span><b aria-hidden="true">↗</b></button>
+                <button class="quick-action" type="button" data-view="memory"><span class="quick-action-icon memory-action-icon">▦</span><span><strong>Memory lab</strong><small>Explore page replacement</small></span><b aria-hidden="true">↗</b></button>
+                <button class="quick-action" type="button" data-view="disk"><span class="quick-action-icon disk-action-icon">◉</span><span><strong>Disk scheduling</strong><small>Visualize seek strategies</small></span><b aria-hidden="true">↗</b></button>
+                <button class="quick-action" type="button" data-view="processes"><span class="quick-action-icon process-action-icon">⚙</span><span><strong>Process manager</strong><small>Inspect live system tasks</small></span><b aria-hidden="true">↗</b></button>
+            </div>
+        </section>
+
         <div class="overview-grid" data-view-container="overview">
         <section class="panel chart-panel" id="resources" data-view-page="resources">
             <div class="section-heading">
@@ -98,12 +109,15 @@
                     <button class="chart-tab" type="button" data-chart="memory" aria-pressed="false">Memory</button>
                     <button class="chart-tab" type="button" data-chart="processes" aria-pressed="false">Processes</button>
                     <button class="chart-tab" type="button" data-chart="disk" aria-pressed="false">Disk I/O</button>
+                    <button class="chart-tab" type="button" data-chart="cores" aria-pressed="false">Cores</button>
+                    <button class="chart-tab" type="button" data-chart="network" aria-pressed="false">Network</button>
                 </div>
             </div>
             <div class="chart-wrap">
                 <canvas id="resourceChart" aria-label="Live CPU utilization over the last minute" role="img"></canvas>
                 <div id="chartEmpty" class="chart-empty">Collecting resource readings…</div>
             </div>
+            <div id="chartLegend" class="chart-legend live-chart-legend" aria-label="Graph legend"></div>
             <div class="chart-footer"><span id="chartCurrent">Waiting for readings</span><span id="resourceHealth" class="health-indicator"><i></i> Resources healthy</span><span>Rolling 60 seconds · updates live</span></div>
         </section>
 
@@ -133,7 +147,7 @@
         <div class="operations-grid" data-view-container="operations">
         <section class="panel scheduler-panel" id="scheduler" data-view-page="cpu">
             <div class="section-heading">
-                <div><p class="eyebrow">INTERACTIVE WORKBENCH</p><h2>Scheduling simulator</h2><p class="section-description">Compare ten CPU policies using custom jobs, timelines, and waiting-time metrics.</p></div>
+                <div><p class="eyebrow">INTERACTIVE WORKBENCH</p><h2>Scheduling simulator</h2><p class="section-description">Explore 12 CPU policies with custom workloads, execution timelines, and performance metrics.</p></div>
                 <span class="lab-badge" id="workloadBadge">4 PROCESSES</span>
             </div>
             <details class="workload-editor">
@@ -158,22 +172,39 @@
                 </div>
                 <p class="workload-help">Arrival and burst use time units. Lower priority numbers run first. Maximum total burst: 500 units. Workloads are saved in this browser only.</p>
             </details>
+            <div class="algorithm-tab-header"><div><p class="eyebrow">SCHEDULING POLICIES</p><span>Select a tab to choose how the CPU runs your workload.</span></div><span class="algorithm-count">12 algorithms</span></div>
+            <div id="algorithmTabs" class="algorithm-tabs" role="tablist" aria-label="CPU scheduling algorithms" aria-orientation="horizontal">
+                <button id="algorithm-tab-fcfs" class="algorithm-tab active" type="button" role="tab" aria-selected="true" aria-controls="simulationResult" tabindex="0" data-algorithm="FCFS">FCFS</button>
+                <button id="algorithm-tab-sjf" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="SJF">SJF</button>
+                <button id="algorithm-tab-srtf" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="SRTF">SRTF</button>
+                <button id="algorithm-tab-ljf" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="LJF">LJF</button>
+                <button id="algorithm-tab-lrtf" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="LRTF">LRTF</button>
+                <button id="algorithm-tab-hrrn" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="HRRN">HRRN</button>
+                <button id="algorithm-tab-priority" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="Priority">Priority</button>
+                <button id="algorithm-tab-priority-preemptive" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="Priority Preemptive">Priority P.</button>
+                <button id="algorithm-tab-aging" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="Aging">Aging</button>
+                <button id="algorithm-tab-round-robin" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="Round Robin">Round Robin</button>
+                <button id="algorithm-tab-mlq" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="Multilevel Queue">MLQ</button>
+                <button id="algorithm-tab-mlfq" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="MLFQ">MLFQ</button>
+            </div>
             <div class="controls">
-                <label>Scheduling algorithm
+                <label hidden>Scheduling algorithm
                     <select id="algorithm">
                         <option value="FCFS">First come, first served</option>
                         <option value="SJF">Shortest job first · non-preemptive</option>
                         <option value="SRTF">Shortest remaining time · preemptive</option>
                         <option value="LJF">Longest job first</option>
+                        <option value="LRTF">Longest remaining time · preemptive</option>
                         <option value="HRRN">Highest response ratio next</option>
                         <option value="Priority">Priority scheduling · non-preemptive</option>
                         <option value="Priority Preemptive">Priority scheduling · preemptive</option>
                         <option value="Aging">Priority with aging</option>
                         <option value="Round Robin">Round Robin</option>
+                        <option value="Multilevel Queue">Multilevel Queue</option>
                         <option value="MLFQ">Multilevel feedback queue</option>
                     </select>
                 </label>
-                <label>Base quantum · RR / MLFQ
+                <label>Base quantum · RR / MLQ / MLFQ
                     <span class="input-with-suffix"><input id="quantum" type="number" min="1" max="10000" value="100"><span>ms</span></span>
                 </label>
                 <div class="control-actions">
@@ -181,8 +212,8 @@
                     <button id="compareSimulation" class="button button-secondary" type="button">Compare all</button>
                 </div>
             </div>
-            <p id="algorithmHint" class="algorithm-hint">FCFS runs jobs in arrival order. Use Compare all to review every policy on the same workload.</p>
-            <div id="simulationResult" class="simulation-result" aria-live="polite">
+            <div class="algorithm-guide"><span id="algorithmMode" class="algorithm-mode">NON-PREEMPTIVE</span><p id="algorithmHint" class="algorithm-hint">First Come, First Served runs each ready process in arrival order without preemption.</p></div>
+            <div id="simulationResult" class="simulation-result" role="tabpanel" aria-labelledby="algorithm-tab-fcfs" tabindex="0" aria-live="polite">
                 <div class="empty-state"><span class="empty-icon">⌁</span><strong>Ready when you are</strong><span>Design a workload, then run or compare its schedules.</span></div>
             </div>
         </section>
@@ -203,6 +234,13 @@
             <a class="button button-secondary aging-link" href="#scheduler">Try priority with aging <span aria-hidden="true">↗</span></a>
         </section>
         </div>
+
+        <dialog id="quickDialog" class="quick-dialog" aria-labelledby="quickTitle">
+            <div class="quick-dialog-head"><div><p class="eyebrow">QUICK ACCESS</p><h2 id="quickTitle">Where do you want to go?</h2></div><button id="quickClose" class="dialog-close" type="button" aria-label="Close quick access">×</button></div>
+            <label class="quick-search"><span aria-hidden="true">⌕</span><input id="quickSearch" type="search" placeholder="Search modules or actions…" autocomplete="off" aria-label="Search modules or actions"></label>
+            <div id="quickCommands" class="quick-commands" role="group" aria-label="Modules and actions"></div>
+            <p class="quick-hint">Use ↑ / ↓ to move · Enter to open · Esc to close</p>
+        </dialog>
 
         <dialog id="processDialog" class="process-dialog" aria-labelledby="inspectName">
             <div class="dialog-top"><div><p class="eyebrow">PROCESS INSPECTOR</p><h2 id="inspectName">Process details</h2></div><form method="dialog"><button class="dialog-close" aria-label="Close process details">×</button></form></div>
@@ -323,12 +361,34 @@
                 <div><span>Operating system</span><strong id="osName">--</strong></div>
                 <div><span>OS release</span><strong id="osRelease">--</strong></div>
                 <div><span>Architecture</span><strong id="architecture">--</strong></div>
+                <div><span>Network rate</span><strong id="networkRate">--</strong><small>Receive · send</small></div>
+            </section>
+            <section class="appearance-settings" aria-labelledby="appearanceTitle">
+                <div><p class="eyebrow">PERSONALIZATION</p><h2 id="appearanceTitle">Interface accent</h2><p>Choose a color for highlights, buttons, and the active menu.</p></div>
+                <label for="accentTheme">Accent color
+                    <select id="accentTheme">
+                        <option value="mint">Aurora mint</option>
+                        <option value="ocean">Ocean blue</option>
+                        <option value="violet">Nebula violet</option>
+                    </select>
+                </label>
+                <span id="appearanceStatus" role="status">Choose a highlight color</span>
+            </section>
+            <section class="threshold-settings" aria-labelledby="thresholdTitle">
+                <div><p class="eyebrow">ALERT PREFERENCES</p><h2 id="thresholdTitle">Resource thresholds</h2><p>Choose when high-usage alerts appear in the activity log.</p></div>
+                <div class="threshold-fields">
+                    <label>CPU alert at <span><input id="cpuThreshold" type="number" min="50" max="100" value="85">%</span></label>
+                    <label>Memory alert at <span><input id="memoryThreshold" type="number" min="50" max="100" value="90">%</span></label>
+                    <label>Disk alert at <span><input id="diskThreshold" type="number" min="50" max="100" value="90">%</span></label>
+                </div>
+                <div class="threshold-actions"><button id="saveThresholds" class="button button-primary" type="button">Save thresholds</button><button id="resetThresholds" class="button button-secondary" type="button">Restore defaults</button><span id="thresholdStatus" class="threshold-status" role="status"></span></div>
             </section>
         </details>
 
         <footer><span class="footer-brand">OS</span> Resource Contention Simulator <span>·</span> Monitor · Simulate · Prevent Starvation</footer>
     </main>
 </div>
+<div id="toastStack" class="toast-stack" role="region" aria-label="Notifications" aria-live="polite" aria-relevant="additions"></div>
 <script src="{{ url_for('static', filename='js/app.js') }}"></script>
 </body>
 </html>

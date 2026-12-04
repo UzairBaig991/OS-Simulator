@@ -17,7 +17,7 @@ Open `http://127.0.0.1:5000`. For development reloading, start the app with `FLA
 
 - **Dashboard and process manager:** live CPU, memory, process count, per-process usage, thread count, and process inspection.
 - **Resource monitor:** rolling CPU, memory, process, and disk I/O graphs with high-usage alerts.
-- **CPU scheduling:** FCFS, SJF, SRTF, LJF, HRRN, priority, preemptive priority, aging, Round Robin, and MLFQ. Includes workload presets, Gantt timelines, and algorithm comparison.
+- **CPU scheduling:** FCFS, SJF, SRTF, LJF, LRTF, HRRN, non-preemptive and preemptive priority, aging, Round Robin, Multilevel Queue, and MLFQ. Each policy has a selectable tab, an explanation, a Gantt timeline, and comparison metrics. Multilevel Queue groups priorities 1–3, 4–7, and 8–10, with higher bands preempting lower bands and Round Robin within each band.
 - **Memory manager:** FIFO, LRU, and Optimal page replacement with frame-by-frame results, plus First Fit, Best Fit, Worst Fit, and Next Fit fixed-partition allocation.
 - **Disk scheduling:** FCFS, SSTF, SCAN, C-SCAN, LOOK, and C-LOOK with seek-path visualization.
 - **Deadlock safety:** Banker’s algorithm with editable allocation, maximum, and available-resource matrices.
