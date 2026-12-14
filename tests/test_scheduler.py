@@ -7,7 +7,7 @@ class SchedulerAPITests(unittest.TestCase):
     def setUp(self):
         self.client = app.test_client()
 
-    def simulate(self, algorithm, jobs, quantum=100):
+    def simulate(self, algorithm, jobs, quantum=1):
         response = self.client.post(
             "/api/simulate",
             json={"algorithm": algorithm, "jobs": jobs, "quantum": quantum}
@@ -21,7 +21,7 @@ class SchedulerAPITests(unittest.TestCase):
             "SJF": 7.75,
             "Priority": 7.75,
             "Aging": 8.75,
-            "Round Robin": 12.5
+            "Round Robin": 12.75  # default quantum of 2 time units
         }
         for algorithm, average_waiting in expected_waiting.items():
             with self.subTest(algorithm=algorithm):
@@ -67,7 +67,7 @@ class SchedulerAPITests(unittest.TestCase):
             {"name": "A", "arrival": 0, "burst": 2, "priority": 1},
             {"name": "B", "arrival": 0, "burst": 2, "priority": 1}
         ]
-        result = self.simulate("Round Robin", jobs, quantum=100)
+        result = self.simulate("Round Robin", jobs, quantum=1)
         self.assertEqual(
             [entry["name"] for entry in result["timeline"]],
             ["A", "B", "A", "B"]
@@ -89,6 +89,46 @@ class SchedulerAPITests(unittest.TestCase):
                 )
                 self.assertEqual(response.status_code, 400)
                 self.assertIn("error", response.get_json())
+
+    def test_rejects_invalid_quantum(self):
+        for quantum in (0, 101, 1.5, "2", True):
+            with self.subTest(quantum=quantum):
+                response = self.client.post(
+                    "/api/simulate", json={"algorithm": "Round Robin", "quantum": quantum}
+                )
+                self.assertEqual(response.status_code, 400)
+
+    def test_steps_explain_every_decision(self):
+        algorithms = ["FCFS", "SJF", "SRTF", "LJF", "LRTF", "HRRN", "Priority",
+                      "Priority Preemptive", "Aging", "Round Robin", "Multilevel Queue", "MLFQ"]
+        for algorithm in algorithms:
+            with self.subTest(algorithm=algorithm):
+                result = self.client.post(
+                    "/api/simulate", json={"algorithm": algorithm, "quantum": 2}
+                ).get_json()
+                steps = result["steps"]
+                self.assertTrue(steps)
+                self.assertEqual(steps[0]["start"], 0)
+                for previous, step in zip(steps, steps[1:]):
+                    self.assertEqual(previous["end"], step["start"])
+                self.assertEqual(steps[-1]["end"], max(r["completion"] for r in result["results"]))
+                for step in steps:
+                    self.assertTrue(step["reason"])
+                busy = sum(s["end"] - s["start"] for s in steps if s["process"])
+                self.assertEqual(busy, sum(r["burst"] for r in result["results"]))
+
+    def test_steps_describe_idle_time_and_choices(self):
+        jobs = [
+            {"name": "Late", "arrival": 3, "burst": 2, "priority": 1},
+            {"name": "Later", "arrival": 3, "burst": 1, "priority": 1}
+        ]
+        steps = self.simulate("SJF", jobs)["steps"]
+        self.assertIsNone(steps[0]["process"])
+        self.assertIn("idle", steps[0]["reason"])
+        self.assertEqual(steps[1]["process"], "Later")
+        self.assertIn("shortest CPU burst", steps[1]["reason"])
+        self.assertEqual(steps[1]["arrived"], ["Late", "Later"])
+        self.assertIn("finishes at t=4", steps[1]["outcome"])
 
     def test_rejects_unknown_scheduling_algorithm(self):
         response = self.client.post(

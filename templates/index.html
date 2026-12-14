@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#080d19">
-    <meta name="description" content="Monitor system resources and explore operating system scheduling algorithms.">
-    <title>OS Resource Contention Simulator</title>
+    <meta name="description" content="Monitor system resources and learn how operating system algorithms work.">
+    <title>OS Resource Simulator</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 <body data-accent="mint">
@@ -27,7 +27,6 @@
             <a class="nav-link" href="#deadlock" data-view="deadlock"><span class="nav-icon">⬡</span> Deadlock & Safety</a>
             <a class="nav-link" href="#sync" data-view="sync"><span class="nav-icon">⇄</span> Synchronization</a>
             <a class="nav-link" href="#files" data-view="files"><span class="nav-icon">▤</span> File Allocation</a>
-            <a class="nav-link" href="#starvation" data-view="starvation"><span class="nav-icon">⬟</span> Starvation Prevention</a>
             <a class="nav-link" href="#system" data-view="system"><span class="nav-icon">ⓘ</span> System Info</a>
         </nav>
         <div class="sidebar-note">
@@ -84,7 +83,6 @@
             <article class="metric-card metric-uptime">
                 <div class="metric-top"><span class="metric-label">System uptime</span><span class="metric-icon">◷</span></div>
                 <div class="metric-value"><strong id="uptime">--</strong></div>
-                <svg class="metric-spark spark-uptime" viewBox="0 0 180 30" preserveAspectRatio="none" aria-hidden="true"><path id="uptimeSpark"></path></svg>
                 <div class="metric-inline">Since the last system boot</div>
                 <p class="metric-caption">Updated with each reading</p>
             </article>
@@ -93,7 +91,7 @@
         <section class="quick-actions" data-view-page="dashboard" aria-labelledby="quickActionsTitle">
             <div class="quick-actions-heading"><div><p class="eyebrow">QUICK START</p><h2 id="quickActionsTitle">What would you like to explore?</h2></div><span>Choose a lab to begin</span></div>
             <div class="quick-action-grid">
-                <button class="quick-action" type="button" data-view="cpu"><span class="quick-action-icon cpu-action-icon">⌁</span><span><strong>CPU scheduling</strong><small>Compare 12 scheduling policies</small></span><b aria-hidden="true">↗</b></button>
+                <button class="quick-action" type="button" data-view="cpu"><span class="quick-action-icon cpu-action-icon">⌁</span><span><strong>CPU scheduling</strong><small>Learn 12 scheduling policies</small></span><b aria-hidden="true">↗</b></button>
                 <button class="quick-action" type="button" data-view="memory"><span class="quick-action-icon memory-action-icon">▦</span><span><strong>Memory lab</strong><small>Explore page replacement</small></span><b aria-hidden="true">↗</b></button>
                 <button class="quick-action" type="button" data-view="disk"><span class="quick-action-icon disk-action-icon">◉</span><span><strong>Disk scheduling</strong><small>Visualize seek strategies</small></span><b aria-hidden="true">↗</b></button>
                 <button class="quick-action" type="button" data-view="processes"><span class="quick-action-icon process-action-icon">⚙</span><span><strong>Process manager</strong><small>Inspect live system tasks</small></span><b aria-hidden="true">↗</b></button>
@@ -144,13 +142,13 @@
         </section>
         </div>
 
-        <div class="operations-grid" data-view-container="operations">
+        <div class="cpu-workspace" data-view-container="operations">
         <section class="panel scheduler-panel" id="scheduler" data-view-page="cpu">
             <div class="section-heading">
-                <div><p class="eyebrow">INTERACTIVE WORKBENCH</p><h2>Scheduling simulator</h2><p class="section-description">Explore 12 CPU policies with custom workloads, execution timelines, and performance metrics.</p></div>
+                <div><p class="eyebrow">INTERACTIVE WORKBENCH</p><h2>Scheduling simulator</h2><p class="section-description">Pick a policy to see how it schedules your workload, why it made each decision, and how the metrics are calculated.</p></div>
                 <span class="lab-badge" id="workloadBadge">4 PROCESSES</span>
             </div>
-            <details class="workload-editor">
+            <details class="workload-editor" open>
                 <summary>
                     <span><strong>Workload designer</strong><small>Set arrival, CPU burst, and priority for each process.</small></span>
                     <span class="editor-hint">MAX 12 PROCESSES <i></i></span>
@@ -170,9 +168,9 @@
                         <tbody id="workloadTable"></tbody>
                     </table>
                 </div>
-                <p class="workload-help">Arrival and burst use time units. Lower priority numbers run first. Maximum total burst: 500 units. Workloads are saved in this browser only.</p>
+                <p class="workload-help">Arrival and burst are in time units. Lower priority numbers run first. Maximum total burst: 500 units. Results update automatically as you edit; saved workloads stay in this browser.</p>
             </details>
-            <div class="algorithm-tab-header"><div><p class="eyebrow">SCHEDULING POLICIES</p><span>Select a tab to choose how the CPU runs your workload.</span></div><span class="algorithm-count">12 algorithms</span></div>
+            <div class="algorithm-tab-header"><div><p class="eyebrow">SCHEDULING POLICIES</p><span>Select a tab to run that policy on your workload.</span></div><span class="algorithm-count">12 algorithms</span></div>
             <div id="algorithmTabs" class="algorithm-tabs" role="tablist" aria-label="CPU scheduling algorithms" aria-orientation="horizontal">
                 <button id="algorithm-tab-fcfs" class="algorithm-tab active" type="button" role="tab" aria-selected="true" aria-controls="simulationResult" tabindex="0" data-algorithm="FCFS">FCFS</button>
                 <button id="algorithm-tab-sjf" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="SJF">SJF</button>
@@ -188,51 +186,32 @@
                 <button id="algorithm-tab-mlfq" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="MLFQ">MLFQ</button>
             </div>
             <div class="controls">
-                <label hidden>Scheduling algorithm
-                    <select id="algorithm">
-                        <option value="FCFS">First come, first served</option>
-                        <option value="SJF">Shortest job first · non-preemptive</option>
-                        <option value="SRTF">Shortest remaining time · preemptive</option>
-                        <option value="LJF">Longest job first</option>
-                        <option value="LRTF">Longest remaining time · preemptive</option>
-                        <option value="HRRN">Highest response ratio next</option>
-                        <option value="Priority">Priority scheduling · non-preemptive</option>
-                        <option value="Priority Preemptive">Priority scheduling · preemptive</option>
-                        <option value="Aging">Priority with aging</option>
-                        <option value="Round Robin">Round Robin</option>
-                        <option value="Multilevel Queue">Multilevel Queue</option>
-                        <option value="MLFQ">Multilevel feedback queue</option>
-                    </select>
-                </label>
-                <label>Base quantum · RR / MLQ / MLFQ
-                    <span class="input-with-suffix"><input id="quantum" type="number" min="1" max="10000" value="100"><span>ms</span></span>
+                <label for="quantum">Time quantum <small>Round Robin · MLQ · MLFQ</small>
+                    <span class="input-with-suffix"><input id="quantum" type="number" min="1" max="100" step="1" value="2"><span>units</span></span>
                 </label>
                 <div class="control-actions">
-                    <button id="runSimulation" class="button button-primary" type="button">Run simulation <span aria-hidden="true">→</span></button>
-                    <button id="compareSimulation" class="button button-secondary" type="button">Compare all</button>
+                    <button id="runSimulation" class="button button-primary" type="button">Run again <span aria-hidden="true">↻</span></button>
+                    <button id="compareSimulation" class="button button-secondary" type="button">Compare all algorithms</button>
                 </div>
             </div>
-            <div class="algorithm-guide"><span id="algorithmMode" class="algorithm-mode">NON-PREEMPTIVE</span><p id="algorithmHint" class="algorithm-hint">First Come, First Served runs each ready process in arrival order without preemption.</p></div>
+            <details id="algorithmGuide" class="algorithm-learn" open>
+                <summary>
+                    <span id="algorithmMode" class="algorithm-mode">NON-PREEMPTIVE</span>
+                    <span class="learn-title"><strong id="guideTitle">How FCFS works</strong><small id="guideSummary"></small></span>
+                    <span class="learn-toggle" aria-hidden="true"></span>
+                </summary>
+                <div class="learn-grid">
+                    <div class="learn-block learn-steps"><h4>How the scheduler decides</h4><ol id="guideSteps"></ol></div>
+                    <div class="learn-block"><h4>Selection rule</h4><p id="guideFormula" class="learn-formula"></p><h4>Example</h4><p id="guideExample"></p></div>
+                    <div class="learn-block learn-pros"><h4>Advantages</h4><ul id="guidePros"></ul></div>
+                    <div class="learn-block learn-cons"><h4>Drawbacks</h4><ul id="guideCons"></ul></div>
+                </div>
+            </details>
             <div id="simulationResult" class="simulation-result" role="tabpanel" aria-labelledby="algorithm-tab-fcfs" tabindex="0" aria-live="polite">
-                <div class="empty-state"><span class="empty-icon">⌁</span><strong>Ready when you are</strong><span>Design a workload, then run or compare its schedules.</span></div>
+                <div class="empty-state"><span class="empty-icon">⌁</span><strong>Preparing the schedule…</strong><span>Results and a step-by-step walkthrough appear here.</span></div>
             </div>
         </section>
 
-        <section class="panel system-log-panel" data-view-page="cpu" aria-labelledby="systemLogTitle">
-            <div class="section-heading"><div><p class="eyebrow">LIVE ACTIVITY</p><h2 id="systemLogTitle">System log</h2></div><button id="clearLog" class="text-button" type="button">Clear log</button></div>
-            <div id="systemLog" class="system-log" role="log" aria-live="polite"><p><i></i><span>Monitor starting…</span><time>now</time></p></div>
-        </section>
-
-        <section class="panel aging-panel" id="starvation" data-view-page="starvation">
-            <div class="aging-symbol">✳</div>
-            <div class="aging-copy">
-                <p class="eyebrow">FAIRNESS MECHANISM</p>
-                <h2>Keep every process moving.</h2>
-                <p class="section-description">Priority scheduling can leave low-priority jobs waiting. Aging gradually boosts a job's effective priority while it waits, giving it a fair chance at the CPU.</p>
-                <div class="aging-facts"><span><i></i> Priority improves every {{ aging_interval }} waiting units</span><span>Lower priority number = higher priority</span></div>
-            </div>
-            <a class="button button-secondary aging-link" href="#scheduler">Try priority with aging <span aria-hidden="true">↗</span></a>
-        </section>
         </div>
 
         <dialog id="quickDialog" class="quick-dialog" aria-labelledby="quickTitle">
@@ -375,7 +354,7 @@
                 <span id="appearanceStatus" role="status">Choose a highlight color</span>
             </section>
             <section class="threshold-settings" aria-labelledby="thresholdTitle">
-                <div><p class="eyebrow">ALERT PREFERENCES</p><h2 id="thresholdTitle">Resource thresholds</h2><p>Choose when high-usage alerts appear in the activity log.</p></div>
+                <div><p class="eyebrow">ALERT PREFERENCES</p><h2 id="thresholdTitle">Resource thresholds</h2><p>Choose when a high-usage notification appears.</p></div>
                 <div class="threshold-fields">
                     <label>CPU alert at <span><input id="cpuThreshold" type="number" min="50" max="100" value="85">%</span></label>
                     <label>Memory alert at <span><input id="memoryThreshold" type="number" min="50" max="100" value="90">%</span></label>
@@ -385,7 +364,7 @@
             </section>
         </details>
 
-        <footer><span class="footer-brand">OS</span> Resource Contention Simulator <span>·</span> Monitor · Simulate · Prevent Starvation</footer>
+        <footer><span class="footer-brand">OS</span> Resource Simulator <span>·</span> Monitor · Simulate · Learn</footer>
     </main>
 </div>
 <div id="toastStack" class="toast-stack" role="region" aria-label="Notifications" aria-live="polite" aria-relevant="additions"></div>

@@ -6,10 +6,12 @@ const DEFAULT_ALERT_THRESHOLDS = { cpu: 85, memory: 90, disk: 90 };
 let resourceThresholds = { ...DEFAULT_ALERT_THRESHOLDS };
 let latestStats = null;
 let currentProcesses = [];
-let lastSimulationResults = null;
 let monitorTimer = null;
 let monitorPaused = false;
 let lastConnectionState = null;
+const ALERT_COOLDOWN_MS = 5 * 60 * 1000;
+const lastAlertAt = {};
+const WORKLOAD_KEY = "os-simulator-workload";
 const SAMPLE_WORKLOAD = [
     { name: "Process A", arrival: 0, burst: 8, priority: 3 },
     { name: "Process B", arrival: 1, burst: 4, priority: 1 },
@@ -69,21 +71,9 @@ function showToast(message, kind = "success") {
     requestAnimationFrame(() => toast.classList.add("toast-visible"));
 }
 
-function appendLog(message, kind = "info") {
-    const log = $("systemLog");
-    if (!log) return;
-    const row = document.createElement("p");
-    const marker = document.createElement("i");
-    const text = document.createElement("span");
-    const time = document.createElement("time");
-    marker.className = `log-${kind}`;
-    text.textContent = message;
-    time.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    row.append(marker, text, time);
-    log.append(row);
-    while (log.children.length > 30) log.firstElementChild.remove();
-    log.scrollTop = log.scrollHeight;
-    showToast(message, kind);
+// Only problems interrupt the user; routine results are already visible on the page.
+function notify(message, kind = "info") {
+    if (kind === "warning" || kind === "error") showToast(message, kind);
 }
 
 async function fetchJSON(url, options) {
@@ -100,7 +90,8 @@ function setSystemStatus(online) {
     status.classList.toggle("offline", !online);
     status.innerHTML = `<i></i> ${online ? "System online" : "Connection lost"}`;
     if (lastConnectionState !== online) {
-        appendLog(online ? "Live system monitoring connected." : "System monitor connection lost.", online ? "success" : "error");
+        if (!online) notify("System monitor connection lost. Retrying automatically.", "error");
+        else if (lastConnectionState === false) showToast("System monitor reconnected.", "success");
         lastConnectionState = online;
     }
 }
@@ -113,8 +104,10 @@ function updateResourceHealth(data) {
     ];
     conditions.forEach(([name, warning, reading]) => {
         const wasActive = activeResourceAlerts.has(name);
-        if (warning && !wasActive) appendLog(`High ${name.toLowerCase()} usage detected (${reading}).`, "warning");
-        if (!warning && wasActive) appendLog(`${name} usage returned to normal.`, "success");
+        if (warning && !wasActive && Date.now() - (lastAlertAt[name] || 0) > ALERT_COOLDOWN_MS) {
+            lastAlertAt[name] = Date.now();
+            notify(`High ${name.toLowerCase()} usage detected (${reading}).`, "warning");
+        }
         if (warning) activeResourceAlerts.add(name);
         else activeResourceAlerts.delete(name);
     });
@@ -158,7 +151,6 @@ function saveAlertThresholds(reset = false) {
     } catch (error) {
         $("thresholdStatus").textContent = "Thresholds active for this session.";
     }
-    appendLog(`Resource alert thresholds updated: CPU ${next.cpu}%, memory ${next.memory}%, disk ${next.disk}%.`, "info");
     if (latestStats) updateResourceHealth(latestStats);
 }
 
@@ -233,7 +225,6 @@ async function loadStats() {
         $("networkRate").textContent = `${formatBytes(networkReceiveRate)}/s · ${formatBytes(networkSendRate)}/s`;
         resourceHistory.push({
             time: sampledAt, cpu: cpu || 0, memory: memory || 0,
-            uptime: Number(data.uptime) || 0,
             processes: Number(data.processes) || 0,
             diskRead: Number(data.disk_read) || 0, diskWrite: Number(data.disk_write) || 0,
             diskReadRate, diskWriteRate,
@@ -254,11 +245,11 @@ async function loadStats() {
 }
 
 function drawMetricSparklines() {
-    const sparks = [["cpuSpark", "cpu"], ["memorySpark", "memory"], ["processSpark", "processes"], ["uptimeSpark", "uptime"]];
+    const sparks = [["cpuSpark", "cpu"], ["memorySpark", "memory"], ["processSpark", "processes"]];
     sparks.forEach(([id, key]) => {
         const path = $(id);
         if (!path || !resourceHistory.length) return;
-        const values = resourceHistory.map(point => key === "uptime" ? point.uptime / 60 : point[key]);
+        const values = resourceHistory.map(point => point[key]);
         const min = Math.min(...values), max = Math.max(...values), range = max - min || 1;
         const coords = values.map((value, index) => ({
             x: values.length === 1 ? 90 : index / (values.length - 1) * 180,
@@ -478,33 +469,19 @@ function formatNumber(value) {
     return Number.isFinite(number) ? number.toFixed(2) : "—";
 }
 
-function processColor(name) {
-    const colors = ["#80dfc0", "#91b5ff", "#d0a6ff", "#ffc27c"];
-    const index = [...name].reduce((sum, character) => sum + character.charCodeAt(0), 0);
-    return colors[index % colors.length];
+function updateWorkloadControls() {
+    const count = $("workloadTable").rows.length;
+    $("workloadBadge").textContent = `${count} PROCESS${count === 1 ? "" : "ES"}`;
+    $("addProcess").disabled = count >= MAX_PROCESSES;
+    $("workloadTable").querySelectorAll(".remove-process").forEach(button => { button.disabled = count <= 1; });
 }
 
-function renderTimeline(timeline) {
-    const end = timeline.reduce((max, entry) => Math.max(max, entry.start + entry.duration), 0);
-    if (!timeline.length || end <= 0) return "<p class='section-description'>No execution timeline was returned.</p>";
-
-    let cursor = 0;
-    const segments = timeline.map(entry => {
-        const idle = Math.max(0, entry.start - cursor);
-        cursor = entry.start + entry.duration;
-        const idleMarkup = idle > 0
-            ? `<span class="timeline-segment" style="--segment:${idle};background:#283447;color:#aab5c5" title="Idle: ${formatNumber(idle)} time units">Idle</span>`
-            : "";
-        const name = escapeHTML(entry.name);
-        const duration = Number(entry.duration) || 0;
-        return `${idleMarkup}<span class="timeline-segment" style="--segment:${duration};background:${processColor(entry.name)}" title="${name}: ${formatNumber(duration)} time units">${name.replace("Process ", "P")}</span>`;
-    }).join("");
-    return `<div class="timeline-heading"><span>CPU execution order</span><span>${formatNumber(end)} time units</span></div>
-        <div class="timeline">${segments}</div>
-        <div class="timeline-scale"><span>0</span><span>${formatNumber(end / 2)}</span><span>${formatNumber(end)}</span></div>`;
+function setWorkloadStatus(message) {
+    $("workloadStatus").textContent = message;
+    $("workloadStatus").classList.remove("has-error");
 }
 
-function renderWorkload(jobs) {
+function renderWorkload(jobs, status = "Unsaved workload changes") {
     $("workloadTable").innerHTML = jobs.map(job => `<tr>
         <td><input class="workload-input workload-name" data-field="name" maxlength="24" value="${escapeHTML(job.name)}" aria-label="Process name"></td>
         <td><input class="workload-input" data-field="arrival" type="number" min="0" max="10000" step="1" value="${job.arrival}" aria-label="Arrival time"></td>
@@ -512,9 +489,9 @@ function renderWorkload(jobs) {
         <td><input class="workload-input" data-field="priority" type="number" min="1" max="10" step="1" value="${job.priority}" aria-label="Priority"></td>
         <td><button class="remove-process" type="button" aria-label="Remove ${escapeHTML(job.name)}" title="Remove process">×</button></td>
     </tr>`).join("");
-    $("workloadBadge").textContent = `${jobs.length} PROCES${jobs.length === 1 ? "S" : "SES"}`;
-    $("addProcess").disabled = jobs.length >= MAX_PROCESSES;
-    $("workloadStatus").textContent = "Unsaved workload changes";
+    updateWorkloadControls();
+    setWorkloadStatus(status);
+    scheduleAutoRun();
 }
 
 function readWorkload() {
@@ -560,10 +537,11 @@ function readWorkload() {
 function saveWorkload() {
     try {
         const jobs = readWorkload();
-        localStorage.setItem("orbit-saved-workload", JSON.stringify(jobs));
-        $("workloadStatus").textContent = "Workload saved in this browser";
+        localStorage.setItem(WORKLOAD_KEY, JSON.stringify(jobs));
+        setWorkloadStatus("Workload saved in this browser");
     } catch (error) {
         $("workloadStatus").textContent = error.message;
+        $("workloadStatus").classList.add("has-error");
     }
 }
 
@@ -611,25 +589,26 @@ function loadWorkloadPreset(preset) {
             { name: "Update", arrival: 3, burst: 10, priority: 9 }
         ]
     };
-    if (presets[preset]) renderWorkload(presets[preset].map(job => ({ ...job })));
+    if (presets[preset]) renderWorkload(presets[preset].map(job => ({ ...job })), "Preset loaded");
 }
 
 function exportResultsCSV() {
-    if (!lastSimulationResults) return;
-    const columns = ["name", "arrival", "burst", "priority", "waiting", "turnaround", "response", "completion"];
+    const data = cpuState.lastResult;
+    if (!data) return;
+    const columns = ["name", "arrival", "burst", "priority", "first_start", "completion", "turnaround", "waiting", "response"];
     const csvCell = value => `"${String(value).replace(/"/g, '""')}"`;
     const content = [
         columns.join(","),
-        ...lastSimulationResults.results.map(result =>
+        ...data.results.map(result =>
             columns.map(column => csvCell(result[column])).join(",")
         )
     ].join("\r\n");
     const url = URL.createObjectURL(new Blob([content], { type: "text/csv;charset=utf-8" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = `orbit-${lastSimulationResults.algorithm.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-results.csv`;
+    link.download = `os-simulator-${data.algorithm.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-results.csv`;
     link.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function exportProcessesCSV() {
@@ -641,22 +620,488 @@ function exportProcessesCSV() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function processListVisible() {
+    return !$("processes").hidden && !document.querySelector('[data-view-container="overview"]').hidden;
+}
+
 function scheduleMonitor() {
     window.clearInterval(monitorTimer);
-    if (!monitorPaused) monitorTimer = window.setInterval(() => { loadStats(); loadProcesses(); }, Number($("refreshRate").value));
+    if (!monitorPaused) monitorTimer = window.setInterval(() => {
+        loadStats();
+        if (processListVisible()) loadProcesses();
+    }, Number($("refreshRate").value));
 }
+
+// ---------------------------------------------------------------------------
+// CPU scheduling: algorithm guides, results, and step-by-step walkthrough
+// ---------------------------------------------------------------------------
+const ALGORITHMS = ["FCFS", "SJF", "SRTF", "LJF", "LRTF", "HRRN", "Priority", "Priority Preemptive", "Aging", "Round Robin", "Multilevel Queue", "MLFQ"];
+const PROCESS_COLORS = ["#80dfc0", "#91b5ff", "#d0a6ff", "#ffc27c", "#ff9eb1", "#7fd8ec", "#c8e27a", "#f5a3e6", "#a8b7ff", "#ffd88a", "#8fe3a6", "#ffb38a"];
+const algorithmGuides = {
+    "FCFS": {
+        name: "First Come, First Served", mode: "NON-PREEMPTIVE",
+        summary: "The CPU serves processes in the order they arrive, like a queue at a ticket counter.",
+        steps: ["Every arriving process joins the back of the ready queue.", "When the CPU is free, it takes the process at the front of the queue.", "That process runs its whole burst and is never interrupted.", "Repeat until every process has finished."],
+        formula: "Pick the ready process with the earliest arrival time.",
+        example: "A (burst 8) arrives at t=0 and B (burst 2) at t=1. B must wait until t=8, even though it is short.",
+        pros: ["Very simple to understand and implement", "No starvation: every process is served eventually", "Few context switches"],
+        cons: ["Convoy effect: one long job delays every short job behind it", "Average waiting time is often high", "Poor fit for interactive systems"]
+    },
+    "SJF": {
+        name: "Shortest Job First", mode: "NON-PREEMPTIVE",
+        summary: "When the CPU becomes free, the process with the shortest CPU burst runs next.",
+        steps: ["Wait until the CPU is free.", "Look at every process that has arrived and is waiting.", "Pick the one with the smallest burst time (ties go to the earlier arrival).", "Run it to completion, then choose again."],
+        formula: "Pick min(burst time) among the ready processes.",
+        example: "Ready: A (burst 9), B (burst 4), C (burst 5). B runs first, then C, then A.",
+        pros: ["Lowest average waiting time of any non-preemptive policy", "Short jobs finish quickly"],
+        cons: ["Burst times must be known or estimated in advance", "Long jobs can starve if short jobs keep arriving", "A short newcomer still waits for the running job"]
+    },
+    "SRTF": {
+        name: "Shortest Remaining Time First", mode: "PREEMPTIVE",
+        summary: "The preemptive version of SJF: the process with the least work left always runs.",
+        steps: ["Whenever a process arrives, compare the remaining time of every ready process, including the running one.", "The process with the least remaining time gets the CPU.", "If a newcomer needs less time than the running process has left, the running process is preempted.", "A preempted process returns to the ready queue with its remaining time."],
+        formula: "At every arrival, pick min(remaining time).",
+        example: "A is running with 7 units left. B arrives needing 4, so B preempts A because 4 < 7.",
+        pros: ["Lowest average waiting time of all the policies here", "Very responsive to short jobs"],
+        cons: ["Long jobs can starve", "More context switches", "Needs burst estimates"]
+    },
+    "LJF": {
+        name: "Longest Job First", mode: "NON-PREEMPTIVE",
+        summary: "The opposite of SJF: when the CPU becomes free, the longest job runs first.",
+        steps: ["Wait until the CPU is free.", "Among the ready processes, pick the one with the largest burst time.", "Run it to completion, then choose again."],
+        formula: "Pick max(burst time) among the ready processes.",
+        example: "Ready: A (burst 9) and B (burst 4). A runs first, so B waits 9 units.",
+        pros: ["Long jobs are never starved", "Simple rule"],
+        cons: ["Very high average waiting time", "Short and interactive jobs wait a long time", "Mostly useful as a contrast to SJF"]
+    },
+    "LRTF": {
+        name: "Longest Remaining Time First", mode: "PREEMPTIVE",
+        summary: "Preemptive LJF: the process with the most work left always runs.",
+        steps: ["At each arrival, compare the remaining time of every ready process.", "The process with the most remaining time gets the CPU.", "The running process is preempted if another process now has more work left."],
+        formula: "At every arrival, pick max(remaining time).",
+        example: "A has 3 units left when B arrives needing 6, so B takes the CPU.",
+        pros: ["Keeps long jobs moving", "Jobs tend to finish close together"],
+        cons: ["Worst average waiting and turnaround times", "Many context switches", "Rarely used in real systems"]
+    },
+    "HRRN": {
+        name: "Highest Response Ratio Next", mode: "NON-PREEMPTIVE",
+        summary: "Balances short jobs against long-waiting jobs with a ratio that grows while a process waits.",
+        steps: ["When the CPU is free, compute the response ratio of every ready process.", "Response ratio = (waiting time + burst time) ÷ burst time.", "Run the process with the highest ratio to completion.", "Waiting raises a ratio, so long jobs eventually win."],
+        formula: "Response ratio = (W + S) ÷ S. Pick the highest.",
+        example: "B waited 7 with burst 4: (7 + 4) ÷ 4 = 2.75. C waited 6 with burst 9: (6 + 9) ÷ 9 = 1.67. B runs.",
+        pros: ["Favors short jobs, like SJF", "Prevents starvation because waiting raises the ratio"],
+        cons: ["Needs burst estimates", "Extra calculation at every decision", "Non-preemptive, so urgent newcomers still wait"]
+    },
+    "Priority": {
+        name: "Priority Scheduling (non-preemptive)", mode: "NON-PREEMPTIVE",
+        summary: "Each process has a priority number; the most important ready process runs next.",
+        steps: ["Every process carries a priority (here, a lower number means a higher priority).", "When the CPU is free, pick the ready process with the best priority.", "It runs to completion even if a more important process arrives."],
+        formula: "Pick min(priority number) among the ready processes.",
+        example: "Ready: A (priority 3) and B (priority 1). B runs first.",
+        pros: ["Important work is served first", "Easy to map to real-world importance"],
+        cons: ["Low-priority processes can starve", "An urgent arrival still waits for the running job"]
+    },
+    "Priority Preemptive": {
+        name: "Priority Scheduling (preemptive)", mode: "PREEMPTIVE",
+        summary: "The most important ready process always runs, interrupting less important work.",
+        steps: ["Every process carries a priority (lower number = higher priority).", "At each arrival, compare the priorities of all ready processes, including the running one.", "If a newcomer has a better priority, it preempts the running process.", "A preempted process waits in the ready queue with its remaining time."],
+        formula: "At every arrival, pick min(priority number).",
+        example: "A (priority 5) is running when B (priority 1) arrives. B takes the CPU immediately.",
+        pros: ["Urgent processes get the CPU immediately", "Good response for high-priority work"],
+        cons: ["Low-priority processes can starve", "More context switches than the non-preemptive version"]
+    },
+    "Aging": {
+        name: "Priority with Aging", mode: "STARVATION AWARE",
+        summary: "Priority scheduling that slowly raises the priority of waiting processes so none starve.",
+        steps: ["Start from each process's base priority (lower number = higher priority).", "For every 2 time units a process waits, its priority number drops by 1 (to a minimum of 0).", "When the CPU is free, the process with the best effective priority runs to completion.", "Long-waiting processes eventually reach the top."],
+        formula: "Effective priority = base priority − ⌊waiting time ÷ 2⌋. Pick the lowest.",
+        example: "C has priority 4 and has waited 8 units: 4 − ⌊8 ÷ 2⌋ = 0, so it can now beat a fresh priority 1 process.",
+        pros: ["Prevents starvation", "Still respects priorities in the short term"],
+        cons: ["The aging rate needs tuning", "High-priority work can be delayed by aged processes"]
+    },
+    "Round Robin": {
+        name: "Round Robin", mode: "TIME-SLICED",
+        summary: "Every ready process takes turns on the CPU for a fixed time slice called the quantum.",
+        steps: ["Ready processes wait in a first-in, first-out queue.", "The process at the front runs for at most one quantum.", "If it finishes, it leaves; otherwise it goes to the back of the queue.", "Processes that arrive during a turn join the queue before the preempted process."],
+        formula: "Run the front of the queue for min(quantum, remaining time).",
+        example: "With quantum 2, A (burst 5) runs 2 units, then goes to the back with 3 units left.",
+        pros: ["Fair: every process gets regular CPU time", "Good response time for interactive systems", "No starvation"],
+        cons: ["A small quantum causes many context switches", "A large quantum behaves like FCFS", "Average turnaround can be higher than SJF"]
+    },
+    "Multilevel Queue": {
+        name: "Multilevel Queue", mode: "FIXED QUEUES",
+        summary: "Processes are permanently placed in one of several queues by priority; higher queues always go first.",
+        steps: ["Queue 1 holds priorities 1–3, Queue 2 holds 4–7, and Queue 3 holds 8–10.", "A process stays in its queue for its whole life.", "The CPU always serves the highest non-empty queue, using Round Robin inside it.", "A process arriving in a higher queue preempts a process from a lower queue."],
+        formula: "Pick the highest non-empty queue, then the front of that queue.",
+        example: "A system process (priority 2) is in Queue 1, so it always runs before a batch job (priority 9) in Queue 3.",
+        pros: ["Separates classes of work, such as system, interactive and batch", "Low scheduling overhead"],
+        cons: ["Lower queues can starve", "Inflexible: a process can never change queue"]
+    },
+    "MLFQ": {
+        name: "Multilevel Feedback Queue", mode: "FEEDBACK QUEUES",
+        summary: "Processes move between queues based on how much CPU they use, so short interactive jobs stay fast.",
+        steps: ["Every new process starts in Queue 1, the highest priority.", "Queue 1 uses the base quantum, Queue 2 twice that, and Queue 3 four times.", "A process that uses its whole quantum is demoted one queue.", "Every 8 base quanta, a priority boost moves every process back to Queue 1, so nobody starves."],
+        formula: "Pick the highest non-empty queue. Using the full quantum means demotion.",
+        example: "With quantum 2, A runs 2 units in Queue 1, is demoted to Queue 2, and next gets 4 units.",
+        pros: ["Short and interactive jobs finish quickly without knowing burst times", "The priority boost prevents starvation"],
+        cons: ["More complex to tune (queues, quanta, boost interval)", "CPU-heavy jobs sink to the lowest queue"]
+    }
+};
+
+const cpuState = { selected: "FCFS", lastMode: "single", request: 0, autoRunTimer: null, initialized: false, lastResult: null };
+const walk = { data: null, index: 0, timer: null, colors: new Map() };
+
+function formatTime(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return "—";
+    return Number.isInteger(number) ? String(number) : String(Number(number.toFixed(2)));
+}
+
+function shortName(name) {
+    return String(name).replace(/^Process\s+/i, "P");
+}
+
+function plural(count, word) {
+    return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+function buildColorMap(results) {
+    walk.colors = new Map(results.map((result, index) => [result.name, PROCESS_COLORS[index % PROCESS_COLORS.length]]));
+}
+
+function colorFor(name) {
+    return walk.colors.get(name) || "#91b5ff";
+}
+
+function renderAlgorithmGuide(algorithm) {
+    const guide = algorithmGuides[algorithm];
+    const list = items => items.map(item => `<li>${escapeHTML(item)}</li>`).join("");
+    $("algorithmMode").textContent = guide.mode;
+    $("guideTitle").textContent = `How ${guide.name} works`;
+    $("guideSummary").textContent = guide.summary;
+    $("guideSteps").innerHTML = list(guide.steps);
+    $("guideFormula").textContent = guide.formula;
+    $("guideExample").textContent = guide.example;
+    $("guidePros").innerHTML = list(guide.pros);
+    $("guideCons").innerHTML = list(guide.cons);
+}
+
+function selectAlgorithm(algorithm, { focus = false, run = true } = {}) {
+    const tabs = [...document.querySelectorAll(".algorithm-tab")];
+    const selected = tabs.find(tab => tab.dataset.algorithm === algorithm) || tabs[0];
+    cpuState.selected = selected.dataset.algorithm;
+    tabs.forEach(tab => {
+        const active = tab === selected;
+        tab.classList.toggle("active", active);
+        tab.setAttribute("aria-selected", String(active));
+        tab.tabIndex = active ? 0 : -1;
+    });
+    renderAlgorithmGuide(cpuState.selected);
+    $("simulationResult").setAttribute("aria-labelledby", selected.id);
+    if (focus) {
+        selected.focus();
+        selected.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    if (run) runSimulation();
+}
+
+function readSchedulerInput(quiet) {
+    const quantum = Number($("quantum").value);
+    try {
+        if (!Number.isInteger(quantum) || quantum < 1 || quantum > 100) {
+            throw new Error("Time quantum must be a whole number from 1 to 100.");
+        }
+        const jobs = readWorkload();
+        $("workloadStatus").classList.remove("has-error");
+        return { jobs, quantum };
+    } catch (error) {
+        if (quiet) {
+            $("workloadStatus").textContent = error.message;
+            $("workloadStatus").classList.add("has-error");
+        } else {
+            $("simulationResult").innerHTML = `<p class="module-error">${escapeHTML(error.message)}</p>`;
+        }
+        return null;
+    }
+}
+
+function requestSimulation(algorithm, jobs, quantum) {
+    return fetchJSON("/api/simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ algorithm, quantum, jobs })
+    });
+}
+
+async function runSimulation({ quiet = false } = {}) {
+    cpuState.lastMode = "single";
+    cpuState.initialized = true;
+    const input = readSchedulerInput(quiet);
+    if (!input) return;
+    const algorithm = cpuState.selected;
+    const requestId = ++cpuState.request;
+    $("simulationResult").setAttribute("aria-busy", "true");
+    try {
+        const data = await requestSimulation(algorithm, input.jobs, input.quantum);
+        if (requestId === cpuState.request) renderSimulation(data);
+    } catch (error) {
+        if (requestId === cpuState.request) {
+            $("simulationResult").innerHTML = `<p class="module-error">Simulation failed: ${escapeHTML(error.message)}</p>`;
+        }
+    } finally {
+        if (requestId === cpuState.request) $("simulationResult").removeAttribute("aria-busy");
+    }
+}
+
+function scheduleAutoRun() {
+    window.clearTimeout(cpuState.autoRunTimer);
+    if (!cpuState.initialized) return;
+    cpuState.autoRunTimer = window.setTimeout(() => {
+        if (cpuState.lastMode === "compare") compareSimulations({ quiet: true });
+        else runSimulation({ quiet: true });
+    }, 450);
+}
+
+function renderSimulation(data) {
+    stopWalkthrough();
+    cpuState.lastResult = data;
+    walk.data = data;
+    walk.index = 0;
+    buildColorMap(data.results);
+    const guide = algorithmGuides[data.algorithm];
+    const usesQuantum = ["Round Robin", "Multilevel Queue", "MLFQ"].includes(data.algorithm);
+    const busy = data.results.reduce((sum, result) => sum + result.burst, 0);
+    const finish = data.steps.length ? data.steps[data.steps.length - 1].end : 0;
+    const stat = (label, value, hint) => `<div class="result-stat"><span>${label}</span><strong>${value}</strong><small>${escapeHTML(hint)}</small></div>`;
+
+    $("simulationResult").innerHTML = `
+        <div class="result-header">
+            <div><h3>${escapeHTML(guide.name)} results</h3><p>${plural(data.results.length, "process")}${usesQuantum ? ` · quantum ${data.quantum}` : ""} · everything finishes at t=${formatTime(finish)}</p></div>
+            <button id="exportResults" class="button button-secondary export-button" type="button">Export CSV ↓</button>
+        </div>
+        <div class="result-stats">
+            ${stat("Average waiting", `${formatNumber(data.average_waiting)} units`, "Mean time spent in the ready queue")}
+            ${stat("Average turnaround", `${formatNumber(data.average_turnaround)} units`, "Mean time from arrival to completion")}
+            ${stat("Average response", `${formatNumber(data.average_response)} units`, "Mean time until a process first runs")}
+            ${stat("CPU utilization", `${formatNumber(data.cpu_utilization)}%`, `Busy ${formatTime(busy)} of ${formatTime(finish)} units`)}
+            ${stat("Throughput", `${formatNumber(data.throughput)} / unit`, `${data.results.length} processes ÷ ${formatTime(finish)} units`)}
+        </div>
+        ${renderGantt(data)}
+        ${renderWalkthrough(data)}
+        ${renderMetricsTable(data)}`;
+    $("exportResults").addEventListener("click", exportResultsCSV);
+    showStep(0);
+}
+
+function renderGantt(data) {
+    const steps = data.steps;
+    const end = steps.length ? steps[steps.length - 1].end : 0;
+    if (!steps.length || end <= 0) return "<p class='section-description'>No execution timeline was returned.</p>";
+    const segments = steps.map((step, index) => {
+        const label = step.process ? shortName(step.process) : "Idle";
+        const title = `${step.process || "Idle"}: t=${formatTime(step.start)} → ${formatTime(step.end)}`;
+        return `<button type="button" class="gantt-segment${step.process ? "" : " gantt-idle"}" data-step="${index}" style="--segment:${step.end - step.start};--segment-color:${step.process ? colorFor(step.process) : "#283447"}" title="${escapeHTML(title)}" aria-label="Step ${index + 1}: ${escapeHTML(title)}">${escapeHTML(label)}</button>`;
+    }).join("");
+    const times = [...new Set(steps.flatMap(step => [step.start, step.end]))];
+    const ticks = times.length <= 16 ? times : [0, end / 2, end];
+    const scale = ticks.map(time => `<span style="left:${time / end * 100}%">${formatTime(time)}</span>`).join("");
+    const legend = data.results.map(result => `<span><i style="background:${colorFor(result.name)}"></i>${escapeHTML(result.name)}</span>`).join("");
+    return `<div class="timeline-heading"><span>Gantt chart · select a block to jump to that step</span><span>${formatTime(end)} time units</span></div>
+        <div class="gantt" id="ganttChart">${segments}</div>
+        <div class="gantt-scale">${scale}</div>
+        <div class="gantt-legend">${legend}</div>`;
+}
+
+function renderWalkthrough(data) {
+    const count = data.steps.length;
+    const list = data.steps.map((step, index) => `<li><button type="button" data-step="${index}"><span class="walk-list-time">t=${formatTime(step.start)}–${formatTime(step.end)}</span><span class="walk-list-dot" style="background:${step.process ? colorFor(step.process) : "#3a475c"}"></span><span><strong>${escapeHTML(step.process || "Idle")}</strong> ${escapeHTML(step.reason)}${step.outcome ? ` ${escapeHTML(step.outcome)}` : ""}</span></button></li>`).join("");
+    return `<section class="walkthrough" id="walkthrough" tabindex="0" aria-label="Step-by-step walkthrough. Use the left and right arrow keys to move between steps.">
+        <div class="walk-head">
+            <div><p class="eyebrow">STEP-BY-STEP WALKTHROUGH</p><h4>How ${escapeHTML(algorithmGuides[data.algorithm].name)} scheduled this workload</h4></div>
+            <div class="walk-controls" role="group" aria-label="Walkthrough controls">
+                <button type="button" class="walk-button" data-walk="first" aria-label="First step" title="First step">⏮</button>
+                <button type="button" class="walk-button" data-walk="prev" aria-label="Previous step" title="Previous step (←)">‹ Prev</button>
+                <button type="button" class="walk-button walk-play" data-walk="play" id="walkPlay">▶ Play</button>
+                <button type="button" class="walk-button" data-walk="next" aria-label="Next step" title="Next step (→)">Next ›</button>
+                <button type="button" class="walk-button" data-walk="last" aria-label="Last step" title="Last step">⏭</button>
+            </div>
+        </div>
+        <input id="walkSlider" class="walk-slider" type="range" min="0" max="${Math.max(0, count - 1)}" value="0" aria-label="Choose a step">
+        <div id="walkCard" class="walk-card" aria-live="polite"></div>
+        <details class="walk-all"><summary>Show all ${plural(count, "step")}</summary><ol class="walk-list">${list}</ol></details>
+    </section>`;
+}
+
+function renderMetricsTable(data) {
+    const cell = (value, formula) => `<td><strong>${formatTime(value)}</strong><small>${formula}</small></td>`;
+    const rows = data.results.map(result => `<tr>
+        <td><span class="metric-process"><i style="background:${colorFor(result.name)}"></i>${escapeHTML(result.name)}</span></td>
+        <td>${formatTime(result.arrival)}</td><td>${formatTime(result.burst)}</td><td>${formatTime(result.priority)}</td>
+        <td>${formatTime(result.first_start)}</td><td>${formatTime(result.completion)}</td>
+        ${cell(result.turnaround, `${formatTime(result.completion)} − ${formatTime(result.arrival)}`)}
+        ${cell(result.waiting, `${formatTime(result.turnaround)} − ${formatTime(result.burst)}`)}
+        ${cell(result.response, `${formatTime(result.first_start)} − ${formatTime(result.arrival)}`)}
+    </tr>`).join("");
+    return `<div class="metrics-explainer">
+        <div class="timeline-heading"><span>How the metrics are calculated</span><span>Averages = column total ÷ ${data.results.length}</span></div>
+        <div class="formula-chips">
+            <span><b>Turnaround</b> = Completion − Arrival</span>
+            <span><b>Waiting</b> = Turnaround − Burst</span>
+            <span><b>Response</b> = First run − Arrival</span>
+        </div>
+        <div class="table-wrap results-table"><table>
+            <thead><tr><th>PROCESS</th><th>ARRIVAL</th><th>BURST</th><th>PRIORITY</th><th>FIRST RUN</th><th>COMPLETION</th><th>TURNAROUND</th><th>WAITING</th><th>RESPONSE</th></tr></thead>
+            <tbody>${rows}</tbody>
+            <tfoot><tr><td colspan="6">Average</td><td>${formatNumber(data.average_turnaround)}</td><td>${formatNumber(data.average_waiting)}</td><td>${formatNumber(data.average_response)}</td></tr></tfoot>
+        </table></div>
+    </div>`;
+}
+
+function showStep(index) {
+    if (!walk.data || !walk.data.steps.length || !$("walkCard")) return;
+    const steps = walk.data.steps;
+    walk.index = Math.max(0, Math.min(steps.length - 1, index));
+    const step = steps[walk.index];
+    document.querySelectorAll("#ganttChart .gantt-segment").forEach(segment => {
+        const position = Number(segment.dataset.step);
+        segment.classList.toggle("is-current", position === walk.index);
+        segment.classList.toggle("is-future", position > walk.index);
+    });
+    document.querySelectorAll(".walk-list button").forEach(button => {
+        button.classList.toggle("is-current", Number(button.dataset.step) === walk.index);
+    });
+    $("walkSlider").value = walk.index;
+    const duration = Number(formatTime(step.end - step.start));
+    const chips = (items, selected) => items.map(item => `<span class="walk-chip${item.name === selected ? " is-selected" : ""}"><i style="background:${colorFor(item.name)}"></i>${escapeHTML(item.name)}${item.note ? `<small>${escapeHTML(item.note)}</small>` : ""}</span>`).join("");
+    const title = step.process
+        ? `<i style="background:${colorFor(step.process)}"></i>${escapeHTML(step.process)} ${step.continued ? "keeps the CPU" : "gets the CPU"}`
+        : `<i class="idle-dot"></i>The CPU is idle`;
+    const finished = walk.data.results.filter(result => result.completion <= step.end).map(result => result.name);
+    $("walkCard").innerHTML = `
+        <div class="walk-time"><span>Step ${walk.index + 1} of ${steps.length}</span><strong>t = ${formatTime(step.start)} → ${formatTime(step.end)}</strong><span>${plural(duration, "unit")}</span></div>
+        <h5 class="walk-title">${title}</h5>
+        ${step.arrived.length ? `<div class="walk-row"><span class="walk-label">Just arrived</span><div class="walk-chips">${chips(step.arrived.map(name => ({ name })), null)}</div></div>` : ""}
+        ${step.ready.length ? `<div class="walk-row"><span class="walk-label">Ready queue at t=${formatTime(step.start)}</span><div class="walk-chips">${chips(step.ready, step.process)}</div></div>` : ""}
+        <p class="walk-reason"><b>Why?</b> ${escapeHTML(step.reason)}</p>
+        ${step.outcome ? `<p class="walk-outcome"><b>Then:</b> ${escapeHTML(step.outcome)}</p>` : ""}
+        <p class="walk-progress">Finished by t=${formatTime(step.end)}: ${finished.length ? finished.map(escapeHTML).join(", ") : "none yet"}</p>`;
+    const atEnd = walk.index === steps.length - 1;
+    document.querySelectorAll('[data-walk="first"], [data-walk="prev"]').forEach(button => { button.disabled = walk.index === 0; });
+    document.querySelectorAll('[data-walk="next"], [data-walk="last"]').forEach(button => { button.disabled = atEnd; });
+    if (atEnd && walk.timer) stopWalkthrough();
+}
+
+function stopWalkthrough() {
+    window.clearInterval(walk.timer);
+    walk.timer = null;
+    if ($("walkPlay")) $("walkPlay").textContent = "▶ Play";
+}
+
+function toggleWalkthrough() {
+    if (walk.timer) { stopWalkthrough(); return; }
+    if (!walk.data) return;
+    if (walk.index >= walk.data.steps.length - 1) showStep(0);
+    $("walkPlay").textContent = "❚❚ Pause";
+    walk.timer = window.setInterval(() => showStep(walk.index + 1), 1400);
+}
+
+function handleWalkControl(action) {
+    if (action === "play") { toggleWalkthrough(); return; }
+    stopWalkthrough();
+    const targets = { first: 0, prev: walk.index - 1, next: walk.index + 1, last: Infinity };
+    showStep(targets[action]);
+}
+
+async function compareSimulations({ quiet = false } = {}) {
+    cpuState.lastMode = "compare";
+    cpuState.initialized = true;
+    const input = readSchedulerInput(quiet);
+    if (!input) return;
+    stopWalkthrough();
+    walk.data = null;
+    cpuState.lastResult = null;
+    const requestId = ++cpuState.request;
+    if (!quiet) $("simulationResult").innerHTML = `<p class='table-message'>Comparing ${ALGORITHMS.length} scheduling algorithms…</p>`;
+    try {
+        const comparisons = await Promise.all(ALGORITHMS.map(algorithm => requestSimulation(algorithm, input.jobs, input.quantum)));
+        if (requestId !== cpuState.request) return;
+        const bestOf = key => Math.min(...comparisons.map(item => item[key]));
+        const best = { waiting: bestOf("average_waiting"), turnaround: bestOf("average_turnaround"), response: bestOf("average_response") };
+        const worstWait = Math.max(...comparisons.map(item => item.average_waiting)) || 1;
+        const winners = key => comparisons.filter(item => item[`average_${key}`] === best[key]).map(item => algorithmGuides[item.algorithm].name).join(", ");
+        const mark = (value, target) => value === target ? "is-best" : "";
+        const rows = comparisons.map(item => `<tr data-algorithm="${escapeHTML(item.algorithm)}" tabindex="0" title="Open ${escapeHTML(algorithmGuides[item.algorithm].name)} with its walkthrough">
+            <td><strong>${escapeHTML(algorithmGuides[item.algorithm].name)}</strong></td>
+            <td class="compare-wait ${mark(item.average_waiting, best.waiting)}"><span>${formatNumber(item.average_waiting)}</span><span class="compare-bar"><i style="width:${item.average_waiting / worstWait * 100}%"></i></span></td>
+            <td class="${mark(item.average_turnaround, best.turnaround)}">${formatNumber(item.average_turnaround)}</td>
+            <td class="${mark(item.average_response, best.response)}">${formatNumber(item.average_response)}</td>
+            <td>${formatNumber(item.cpu_utilization)}%</td>
+        </tr>`).join("");
+        $("simulationResult").innerHTML = `<div class="result-header"><div><h3>Algorithm comparison</h3><p>The same ${plural(input.jobs.length, "process")} with quantum ${input.quantum}. Lower times are better; the best value in each column is highlighted.</p></div><span class="result-badge">${ALGORITHMS.length} algorithms</span></div>
+            <div class="compare-summary">
+                <p><b>Lowest average waiting:</b> ${escapeHTML(winners("waiting"))}</p>
+                <p><b>Fastest average response:</b> ${escapeHTML(winners("response"))}</p>
+                <p class="compare-tip">Select any row to open that algorithm with its step-by-step walkthrough.</p>
+            </div>
+            <div class="table-wrap"><table class="comparison-table"><thead><tr><th>ALGORITHM</th><th>AVG. WAITING</th><th>AVG. TURNAROUND</th><th>AVG. RESPONSE</th><th>CPU UTILIZATION</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    } catch (error) {
+        if (requestId === cpuState.request) {
+            $("simulationResult").innerHTML = `<p class="module-error">Comparison failed: ${escapeHTML(error.message)}</p>`;
+        }
+    }
+}
+
+$("algorithmTabs").addEventListener("click", event => {
+    const tab = event.target.closest(".algorithm-tab");
+    if (tab) selectAlgorithm(tab.dataset.algorithm);
+});
+$("algorithmTabs").addEventListener("keydown", event => {
+    if (!event.target.matches(".algorithm-tab")) return;
+    const tabs = [...document.querySelectorAll(".algorithm-tab")];
+    const current = tabs.indexOf(event.target);
+    const targets = { ArrowRight: (current + 1) % tabs.length, ArrowLeft: (current - 1 + tabs.length) % tabs.length, Home: 0, End: tabs.length - 1 };
+    if (!(event.key in targets)) return;
+    event.preventDefault();
+    selectAlgorithm(tabs[targets[event.key]].dataset.algorithm, { focus: true });
+});
+$("simulationResult").addEventListener("click", event => {
+    const control = event.target.closest("[data-walk]");
+    if (control) { handleWalkControl(control.dataset.walk); return; }
+    const stepTarget = event.target.closest("[data-step]");
+    if (stepTarget) { stopWalkthrough(); showStep(Number(stepTarget.dataset.step)); return; }
+    const row = event.target.closest("tr[data-algorithm]");
+    if (row) selectAlgorithm(row.dataset.algorithm);
+});
+$("simulationResult").addEventListener("input", event => {
+    if (event.target.id === "walkSlider") { stopWalkthrough(); showStep(Number(event.target.value)); }
+});
+$("simulationResult").addEventListener("keydown", event => {
+    const row = event.target.closest("tr[data-algorithm]");
+    if (row && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        selectAlgorithm(row.dataset.algorithm);
+        return;
+    }
+    if (!event.target.closest("#walkthrough") || event.target.id === "walkSlider") return;
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+        event.preventDefault();
+        handleWalkControl(event.key === "ArrowRight" ? "next" : "prev");
+    }
+});
+$("runSimulation").addEventListener("click", () => runSimulation());
+$("compareSimulation").addEventListener("click", () => compareSimulations());
+$("quantum").addEventListener("input", scheduleAutoRun);
 
 const viewLabels = {
     dashboard: "Dashboard", processes: "Process Manager", resources: "Resource Monitor",
     cpu: "CPU Scheduling", memory: "Memory Manager", partitions: "Partition Allocator", disk: "Disk Scheduling",
     deadlock: "Deadlock & Safety", sync: "Synchronization", files: "File Allocation",
-    starvation: "Starvation Prevention", system: "System Info"
+    system: "System Info"
 };
 const viewDescriptions = {
     processes: "Inspect live CPU, memory, thread count, and process state.",
     resources: "Follow CPU, memory, process, and disk activity over time.",
-    cpu: "Model CPU scheduling policies and compare turnaround and response times.",
-    starvation: "Explore aging and fairness for processes waiting on CPU time.",
+    cpu: "Learn how each CPU scheduling policy works, step by step, on your own workload.",
     system: "Review live host resource and operating system telemetry."
 };
 const quickCommands = [
@@ -664,6 +1109,7 @@ const quickCommands = [
         label, detail: viewDescriptions[view] || `Open the ${label.toLowerCase()} workspace`, category: "Module", view
     })),
     { label: "Compare CPU algorithms", detail: "Run all 12 scheduling policies on the current workload", category: "Action", action: "compare-cpu" },
+    ...ALGORITHMS.map(algorithm => ({ label: `Learn ${algorithmGuides[algorithm].name}`, detail: algorithmGuides[algorithm].summary, category: "Learn", algorithm })),
     { label: "Refresh live system data", detail: "Update resource readings and the process list now", category: "Action", action: "refresh" }
 ];
 
@@ -671,8 +1117,8 @@ function renderQuickCommands(query = "") {
     const normalized = query.trim().toLocaleLowerCase();
     const matches = quickCommands.filter(command => `${command.label} ${command.detail} ${command.category}`.toLocaleLowerCase().includes(normalized));
     $("quickCommands").innerHTML = matches.length ? matches.map(command => `
-        <button class="quick-command" type="button" data-view="${command.view || ""}" data-action="${command.action || ""}">
-            <span class="quick-command-icon" aria-hidden="true">${command.category === "Module" ? "↗" : "⚡"}</span>
+        <button class="quick-command" type="button" data-view="${command.view || ""}" data-action="${command.action || ""}" data-algorithm="${escapeHTML(command.algorithm || "")}">
+            <span class="quick-command-icon" aria-hidden="true">${command.category === "Module" ? "↗" : command.category === "Learn" ? "?" : "⚡"}</span>
             <span class="quick-command-copy"><strong>${escapeHTML(command.label)}</strong><small>${escapeHTML(command.detail)}</small></span>
             <span class="quick-command-category">${command.category}</span>
         </button>`).join("") : `<p class="quick-no-results">No matching modules or actions.</p>`;
@@ -681,10 +1127,13 @@ function renderQuickCommands(query = "") {
 function runQuickCommand(button) {
     if (!button) return;
     const dialog = $("quickDialog");
-    const { view, action } = button.dataset;
+    const { view, action, algorithm } = button.dataset;
     dialog.close();
     if (view) switchView(view, true);
-    if (action === "compare-cpu") {
+    if (algorithm) {
+        switchView("cpu", true);
+        selectAlgorithm(algorithm);
+    } else if (action === "compare-cpu") {
         switchView("cpu", true);
         compareSimulations();
     } else if (action === "refresh") {
@@ -700,7 +1149,7 @@ function switchView(view, updateHistory = false) {
         processes: ["processes"], resources: ["resources"],
         cpu: ["cpu"], memory: ["memory"], partitions: ["partitions"], disk: ["disk"],
         deadlock: ["deadlock"], sync: ["sync"], files: ["files"],
-        starvation: ["starvation"], system: ["system"]
+        system: ["system"]
     }[view];
     document.querySelectorAll("[data-view-page]").forEach(element => {
         element.hidden = !visiblePages.includes(element.dataset.viewPage);
@@ -708,7 +1157,7 @@ function switchView(view, updateHistory = false) {
     const overview = document.querySelector('[data-view-container="overview"]');
     const operations = document.querySelector('[data-view-container="operations"]');
     overview.hidden = !["dashboard", "resources", "processes"].includes(view);
-    operations.hidden = !["cpu", "starvation"].includes(view);
+    operations.hidden = view !== "cpu";
     const telemetry = document.querySelector(".advanced-telemetry");
     telemetry.open = view === "system";
     document.querySelectorAll(".nav-link[data-view]").forEach(link => {
@@ -718,7 +1167,7 @@ function switchView(view, updateHistory = false) {
     });
     $("breadcrumbCurrent").textContent = viewLabels[view].toLocaleUpperCase();
     const moduleHeading = $("moduleHeading");
-    const hasGenericHeading = ["processes", "resources", "cpu", "starvation", "system"].includes(view);
+    const hasGenericHeading = ["processes", "resources", "cpu", "system"].includes(view);
     moduleHeading.hidden = !hasGenericHeading;
     if (hasGenericHeading) {
         $("moduleTitle").textContent = viewLabels[view];
@@ -728,6 +1177,8 @@ function switchView(view, updateHistory = false) {
     if (updateHistory && window.location.hash !== `#${view}`) window.history.pushState({ view }, "", `#${view}`);
     window.scrollTo({ top: 0, behavior: "smooth" });
     if (view === "dashboard" || view === "resources") drawResourceChart();
+    if (view === "dashboard" || view === "processes") loadProcesses();
+    if (view === "cpu" && !cpuState.initialized) runSimulation();
 }
 
 function parseIntegerList(value, label, maximum = 100) {
@@ -773,7 +1224,6 @@ async function submitMemory(compare = false) {
             const best = Math.min(...results.map(item => item.faults));
             $("memoryResult").innerHTML = `<div class="module-result-head"><strong>Page replacement comparison</strong><span>${pages.length} references · ${frames} frames</span></div><div class="table-wrap"><table class="module-data-table"><thead><tr><th>POLICY</th><th>HITS</th><th>FAULTS</th><th>FAULT RATE</th></tr></thead><tbody>${results.map(item => `<tr class="${item.faults === best ? "best-row" : ""}"><td>${item.algorithm}${item.faults === best ? " · Best" : ""}</td><td>${item.hits}</td><td>${item.faults}</td><td>${item.fault_rate}%</td></tr>`).join("")}</tbody></table></div>`;
         }
-        appendLog(`Memory simulation completed${compare ? " for all page policies" : ` with ${algorithms[0]}`}.`, "success");
     } catch (error) { $("memoryResult").innerHTML = `<p class="module-error">${escapeHTML(error.message)}</p>`; }
 }
 
@@ -825,7 +1275,6 @@ async function submitPartitionAllocation(compare = false) {
             const cards = results.map(data => `<article class="partition-compare-card"><div class="module-result-head"><strong>${data.algorithm}${data.allocated_processes === best ? " · Most allocated" : ""}</strong><span>${data.allocated_processes}/${data.placements.length} placed · ${data.internal_fragmentation} KB waste</span></div>${renderPartitionMap(data)}</article>`).join("");
             $("partitionResult").innerHTML = `<div class="partition-comparison">${cards}</div>`;
         }
-        appendLog(`Memory partition allocation completed${compare ? " for all fit strategies" : ` with ${algorithms[0]}`}.`, "success");
     } catch (error) { $("partitionResult").innerHTML = `<p class="module-error">${escapeHTML(error.message)}</p>`; }
 }
 
@@ -862,7 +1311,6 @@ async function submitDisk(compare = false) {
             const best = Math.min(...results.map(item => item.total_seek));
             $("diskResult").innerHTML = `<div class="module-result-head"><strong>Disk scheduling comparison</strong><span>${requests.length} requests · head at ${head}</span></div><div class="table-wrap"><table class="module-data-table"><thead><tr><th>ALGORITHM</th><th>TOTAL SEEK</th><th>AVERAGE SEEK</th><th>ORDER</th></tr></thead><tbody>${results.map(item => `<tr class="${item.total_seek === best ? "best-row" : ""}"><td>${item.algorithm}${item.total_seek === best ? " · Best" : ""}</td><td>${item.total_seek}</td><td>${item.average_seek}</td><td>${item.order.join(" → ")}</td></tr>`).join("")}</tbody></table></div>`;
         }
-        appendLog(`Disk simulation completed${compare ? " for all seek policies" : ` with ${algorithms[0]}`}.`, "success");
     } catch (error) { $("diskResult").innerHTML = `<p class="module-error">${escapeHTML(error.message)}</p>`; }
 }
 
@@ -878,7 +1326,6 @@ async function submitBanker() {
         const data = await fetchJSON("/api/deadlock/banker", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ allocation, maximum, available }) });
         const sequence = data.safe ? data.sequence.join(" → ") : `No safe sequence. Waiting processes: ${data.remaining.join(", ")}`;
         $("bankerResult").innerHTML = `<div class="safety-result ${data.safe ? "safe" : "unsafe"}"><span class="safety-mark">${data.safe ? "✓" : "!"}</span><div><strong>${data.safe ? "Safe state" : "Unsafe state"}</strong><p>${escapeHTML(sequence)}</p></div></div><div class="table-wrap"><table class="module-data-table"><thead><tr><th>PROCESS</th>${available.map((_, index) => `<th>NEED R${index + 1}</th>`).join("")}</tr></thead><tbody>${data.need.map((row, index) => `<tr><td>P${index}</td>${row.map(value => `<td>${value}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
-        appendLog(`Banker's algorithm reports an ${data.safe ? "available safe state" : "unsafe resource state"}.`, data.safe ? "success" : "warning");
     } catch (error) { $("bankerResult").innerHTML = `<p class="module-error">${escapeHTML(error.message)}</p>`; }
 }
 
@@ -896,7 +1343,6 @@ async function submitSynchronization() {
         });
         const steps = data.trace.map(step => `<div class="sync-step"><span class="sync-step-number">${step.step}</span><span class="sync-task ${step.task.startsWith("Producer") ? "producer" : "consumer"}">${escapeHTML(step.task)}</span><strong>${escapeHTML(step.event)}</strong><span class="sync-semaphores">empty ${step.empty} · full ${step.full} · mutex ${step.mutex}</span><span class="sync-buffer">${step.buffer.map(item => `<i>${escapeHTML(item.replace("Item ", "#"))}</i>`).join("") || "empty buffer"}</span></div>`).join("");
         $("syncResult").innerHTML = `<div class="module-result-head"><strong>Semaphore execution trace</strong><span>${operations.length - data.blocked.length}/${operations.length} operations completed · ${data.blocked.length} waiting</span></div><div class="sync-summary"><span>empty <strong>${data.empty}</strong></span><span>full <strong>${data.full}</strong></span><span>mutex <strong>1 · unlocked</strong></span><span>capacity <strong>${data.capacity}</strong></span></div><div class="sync-trace">${steps}</div>${data.blocked.length ? `<p class="module-error">Waiting at end of trace: ${data.blocked.map(escapeHTML).join(", ")}. Add the opposite operation to release them.</p>` : ""}`;
-        appendLog("Producer/consumer semaphore trace completed.", "success");
     } catch (error) { $("syncResult").innerHTML = `<p class="module-error">${escapeHTML(error.message)}</p>`; }
 }
 
@@ -957,112 +1403,7 @@ async function submitFileAllocation(compare = false) {
             }).join("");
             $("fileResult").innerHTML = `<div class="file-comparison">${cards}</div>`;
         }
-        appendLog(`File allocation completed${compare ? " for all policies" : ` with ${algorithms[0]}`}.`, "success");
     } catch (error) { $("fileResult").innerHTML = `<p class="module-error">${escapeHTML(error.message)}</p>`; }
-}
-
-function renderSimulation(data) {
-    const completion = data.timeline.reduce((max, entry) => Math.max(max, entry.start + entry.duration), 0);
-    const rows = data.results.map(result => `<tr>
-        <td>${escapeHTML(result.name)}</td><td>${formatNumber(result.arrival)}</td>
-        <td>${formatNumber(result.burst)}</td><td>${formatNumber(result.priority)}</td>
-        <td>${formatNumber(result.waiting)}</td><td>${formatNumber(result.turnaround)}</td>
-        <td>${formatNumber(result.response)}</td>
-    </tr>`).join("");
-    lastSimulationResults = data;
-    $("simulationResult").innerHTML = `
-        <div class="result-header"><div><h3>${escapeHTML(data.algorithm)} results</h3><p>Performance for ${data.results.length} custom workload process${data.results.length === 1 ? "" : "es"}.</p></div><button id="exportResults" class="button button-secondary export-button" type="button">Export CSV ↓</button></div>
-        <div class="result-stats">
-            <div class="result-stat"><span>Average waiting</span><strong>${formatNumber(data.average_waiting)} units</strong></div>
-            <div class="result-stat"><span>Average turnaround</span><strong>${formatNumber(data.average_turnaround)} units</strong></div>
-            <div class="result-stat"><span>Average response</span><strong>${formatNumber(data.average_response)} units</strong></div>
-            <div class="result-stat"><span>CPU utilization</span><strong>${formatNumber(data.cpu_utilization)}%</strong></div>
-            <div class="result-stat"><span>Throughput</span><strong>${formatNumber(data.throughput)} / unit</strong></div>
-        </div>
-        ${renderTimeline(data.timeline)}
-        <div class="table-wrap results-table"><table><thead><tr><th>PROCESS</th><th>ARRIVAL</th><th>BURST</th><th>PRIORITY</th><th>WAITING</th><th>TURNAROUND</th><th>RESPONSE</th></tr></thead><tbody>${rows}</tbody></table></div>`;
-    $("exportResults").addEventListener("click", exportResultsCSV);
-}
-
-async function requestSimulation(algorithm, jobs, quantum) {
-    return fetchJSON("/api/simulate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ algorithm, quantum, jobs })
-    });
-}
-
-async function runSimulation() {
-    const algorithm = $("algorithm").value;
-    const quantum = Number($("quantum").value);
-    const buttons = [$("runSimulation"), $("compareSimulation")];
-    if (!Number.isInteger(quantum) || quantum < 1 || quantum > 10000) {
-        $("simulationResult").innerHTML = "<p class='table-message'>Enter a time quantum between 1 and 10,000 ms.</p>";
-        $("quantum").focus();
-        return;
-    }
-    let jobs;
-    try {
-        jobs = readWorkload();
-    } catch (error) {
-        $("simulationResult").innerHTML = `<p class="table-message">${escapeHTML(error.message)}</p>`;
-        return;
-    }
-    buttons.forEach(button => { button.disabled = true; });
-    appendLog(`Started ${algorithm} scheduling simulation.`, "info");
-    $("simulationResult").innerHTML = "<p class='table-message'>Running the selected scheduling algorithm…</p>";
-    try {
-        const data = await requestSimulation(algorithm, jobs, quantum);
-        if ($("algorithm").value === algorithm) renderSimulation(data);
-        appendLog(`${algorithm} simulation completed for ${jobs.length} processes.`, "success");
-    } catch (error) {
-        console.error("Simulation failed:", error);
-        $("simulationResult").innerHTML = `<p class="table-message">Simulation failed: ${escapeHTML(error.message)}</p>`;
-    } finally {
-        buttons.forEach(button => { button.disabled = false; });
-    }
-}
-
-async function compareSimulations() {
-    const algorithms = ["FCFS", "SJF", "SRTF", "LJF", "LRTF", "HRRN", "Priority", "Priority Preemptive", "Aging", "Round Robin", "Multilevel Queue", "MLFQ"];
-    const quantum = Number($("quantum").value);
-    if (!Number.isInteger(quantum) || quantum < 1 || quantum > 10000) {
-        $("simulationResult").innerHTML = "<p class='table-message'>Enter a time quantum between 1 and 10,000 ms.</p>";
-        $("quantum").focus();
-        return;
-    }
-    let jobs;
-    try {
-        jobs = readWorkload();
-    } catch (error) {
-        $("simulationResult").innerHTML = `<p class="table-message">${escapeHTML(error.message)}</p>`;
-        return;
-    }
-    const buttons = [$("runSimulation"), $("compareSimulation")];
-    buttons.forEach(button => { button.disabled = true; });
-    appendLog(`Comparing all ${algorithms.length} scheduling algorithms.`, "info");
-    $("simulationResult").innerHTML = `<p class='table-message'>Comparing ${algorithms.length} scheduling strategies…</p>`;
-    try {
-        const comparisons = await Promise.all(algorithms.map(async algorithm => ({
-            algorithm,
-            data: await requestSimulation(algorithm, jobs, quantum)
-        })));
-        const best = Math.min(...comparisons.map(item => item.data.average_waiting));
-        const rows = comparisons.map(item => {
-            const isBest = item.data.average_waiting === best;
-            const label = item.algorithm === "Aging" ? "Priority with aging" : item.algorithm;
-            return `<tr class="${isBest ? "best-row" : ""}"><td>${escapeHTML(label)}${isBest ? " · Best wait" : ""}</td><td>${formatNumber(item.data.average_waiting)}</td><td>${formatNumber(item.data.average_turnaround)}</td><td>${formatNumber(item.data.average_response)}</td><td>${formatNumber(item.data.cpu_utilization)}%</td></tr>`;
-        }).join("");
-        lastSimulationResults = null;
-        appendLog("Scheduling comparison completed.", "success");
-    $("simulationResult").innerHTML = `<div class="result-header"><div><h3>Algorithm comparison</h3><p>Same ${jobs.length}-process workload. Lower wait is better.</p></div><span class="result-badge">${algorithms.length} algorithms</span></div>
-            <div class="table-wrap"><table class="comparison-table"><thead><tr><th>ALGORITHM</th><th>AVG. WAITING</th><th>AVG. TURNAROUND</th><th>AVG. RESPONSE</th><th>CPU UTILIZATION</th></tr></thead><tbody>${rows}</tbody></table></div>`;
-    } catch (error) {
-        console.error("Algorithm comparison failed:", error);
-        $("simulationResult").innerHTML = `<p class="table-message">Comparison failed: ${escapeHTML(error.message)}</p>`;
-    } finally {
-        buttons.forEach(button => { button.disabled = false; });
-    }
 }
 
 document.querySelectorAll(".nav-link[data-view], .brand[data-view]").forEach(link => {
@@ -1127,7 +1468,6 @@ $("runSync").addEventListener("click", submitSynchronization);
 $("resetSync").addEventListener("click", () => { $("bufferCapacity").value = 3; $("syncOperations").value = "P, P, C, P, C, C, P"; });
 $("runFiles").addEventListener("click", () => submitFileAllocation(false));
 $("compareFiles").addEventListener("click", () => submitFileAllocation(true));
-document.querySelector(".aging-link").addEventListener("click", event => { event.preventDefault(); switchView("cpu", true); syncAlgorithmTabs("Aging"); });
 document.querySelectorAll(".chart-tab").forEach(button => {
     button.addEventListener("click", () => {
         selectedChart = button.dataset.chart;
@@ -1141,70 +1481,6 @@ document.querySelectorAll(".chart-tab").forEach(button => {
 });
 $("processSearch").addEventListener("input", renderProcesses);
 $("processSort").addEventListener("change", renderProcesses);
-const algorithmHints = {
-    "FCFS": "First Come, First Served runs each ready process in arrival order without preemption.",
-    "SJF": "Shortest Job First runs the available process with the smallest burst to completion.",
-    "SRTF": "Shortest Remaining Time First preempts when a newly arrived process has less work left.",
-    "LJF": "Longest Job First runs the available process with the largest burst to completion.",
-    "LRTF": "Longest Remaining Time First preempts when a new arrival has more work remaining.",
-    "HRRN": "Highest Response Ratio Next balances waiting time and burst length; the ratio is (wait + burst) ÷ burst.",
-    "Priority": "Non-preemptive Priority runs the highest-priority ready process to completion. Lower numbers mean higher priority.",
-    "Priority Preemptive": "Preemptive Priority can interrupt a running process when a higher-priority process arrives.",
-    "Aging": "Aging gradually raises waiting processes’ effective priority to reduce starvation.",
-    "Round Robin": "Round Robin gives each ready process a time slice, then moves it to the end of the queue.",
-    "Multilevel Queue": "Fixed priority bands: priorities 1–3, 4–7, and 8–10. Higher bands preempt lower bands; each band uses Round Robin.",
-    "MLFQ": "MLFQ starts processes in a high-priority queue, demotes CPU-heavy jobs, and periodically boosts all queues."
-};
-const algorithmModes = {
-    "FCFS": "NON-PREEMPTIVE", "SJF": "NON-PREEMPTIVE", "SRTF": "PREEMPTIVE",
-    "LJF": "NON-PREEMPTIVE", "LRTF": "PREEMPTIVE", "HRRN": "NON-PREEMPTIVE",
-    "Priority": "NON-PREEMPTIVE", "Priority Preemptive": "PREEMPTIVE",
-    "Aging": "STARVATION AWARE", "Round Robin": "TIME-SLICED",
-    "Multilevel Queue": "FIXED QUEUES", "MLFQ": "FEEDBACK QUEUES"
-};
-
-function syncAlgorithmTabs(algorithm, focus = false) {
-    const tabs = [...document.querySelectorAll(".algorithm-tab")];
-    const selected = tabs.find(tab => tab.dataset.algorithm === algorithm) || tabs[0];
-    const changed = $("algorithm").value !== selected.dataset.algorithm;
-    $("algorithm").value = selected.dataset.algorithm;
-    tabs.forEach(tab => {
-        const active = tab === selected;
-        tab.classList.toggle("active", active);
-        tab.setAttribute("aria-selected", String(active));
-        tab.tabIndex = active ? 0 : -1;
-    });
-    $("algorithmMode").textContent = algorithmModes[selected.dataset.algorithm];
-    $("algorithmHint").textContent = algorithmHints[selected.dataset.algorithm];
-    $("simulationResult").setAttribute("aria-labelledby", selected.id);
-    if (changed && lastSimulationResults && lastSimulationResults.algorithm !== selected.dataset.algorithm) {
-        lastSimulationResults = null;
-        $("simulationResult").innerHTML = `<div class="empty-state"><span class="empty-icon">⌁</span><strong>${escapeHTML(selected.dataset.algorithm)} selected</strong><span>Run this policy to see its timeline and performance metrics.</span></div>`;
-    }
-    if (focus) {
-        selected.focus();
-        selected.scrollIntoView({ block: "nearest", inline: "nearest" });
-    }
-}
-
-$("algorithm").addEventListener("change", () => syncAlgorithmTabs($("algorithm").value));
-$("algorithmTabs").addEventListener("click", event => {
-    const tab = event.target.closest(".algorithm-tab");
-    if (tab) syncAlgorithmTabs(tab.dataset.algorithm);
-});
-$("algorithmTabs").addEventListener("keydown", event => {
-    if (!event.target.matches(".algorithm-tab")) return;
-    const tabs = [...document.querySelectorAll(".algorithm-tab")];
-    const current = tabs.indexOf(event.target);
-    let next = current;
-    if (event.key === "ArrowRight") next = (current + 1) % tabs.length;
-    else if (event.key === "ArrowLeft") next = (current - 1 + tabs.length) % tabs.length;
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = tabs.length - 1;
-    else return;
-    event.preventDefault();
-    syncAlgorithmTabs(tabs[next].dataset.algorithm, true);
-});
 $("processTable").addEventListener("click", event => {
     const button = event.target.closest(".inspect-process");
     if (button) inspectProcess(Number(button.dataset.pid));
@@ -1221,12 +1497,8 @@ $("refreshRate").addEventListener("change", scheduleMonitor);
 $("pauseMonitor").addEventListener("click", () => {
     monitorPaused = !monitorPaused;
     $("pauseMonitor").textContent = monitorPaused ? "Resume live updates" : "Pause live updates";
-    appendLog(monitorPaused ? "Live monitor paused." : "Live monitor resumed.", monitorPaused ? "warning" : "success");
     scheduleMonitor();
 });
-$("clearLog").addEventListener("click", () => { $("systemLog").replaceChildren(); appendLog("Activity log cleared.", "info"); });
-$("runSimulation").addEventListener("click", runSimulation);
-$("compareSimulation").addEventListener("click", compareSimulations);
 $("addProcess").addEventListener("click", addProcess);
 $("workloadPreset").addEventListener("change", event => {
     loadWorkloadPreset(event.target.value);
@@ -1234,19 +1506,20 @@ $("workloadPreset").addEventListener("change", event => {
 });
 $("saveWorkload").addEventListener("click", saveWorkload);
 $("restoreWorkload").addEventListener("click", () => {
-    renderWorkload(SAMPLE_WORKLOAD.map(job => ({ ...job })));
+    renderWorkload(SAMPLE_WORKLOAD.map(job => ({ ...job })), "Sample workload loaded");
 });
 $("workloadTable").addEventListener("input", () => {
-    $("workloadStatus").textContent = "Unsaved workload changes";
+    setWorkloadStatus("Unsaved workload changes");
+    scheduleAutoRun();
 });
 $("workloadTable").addEventListener("click", event => {
     const button = event.target.closest(".remove-process");
     if (!button) return;
-    const row = button.closest("tr");
-    row.remove();
-    $("workloadBadge").textContent = `${$("workloadTable").rows.length} PROCESSES`;
-    $("addProcess").disabled = $("workloadTable").rows.length >= MAX_PROCESSES;
-    $("workloadStatus").textContent = "Unsaved workload changes";
+    if ($("workloadTable").rows.length <= 1) return;
+    button.closest("tr").remove();
+    updateWorkloadControls();
+    setWorkloadStatus("Unsaved workload changes");
+    scheduleAutoRun();
 });
 window.addEventListener("resize", drawResourceChart);
 
@@ -1254,7 +1527,7 @@ let initialWorkload = SAMPLE_WORKLOAD.map(job => ({ ...job }));
 let restoredWorkload = false;
 let workloadRestoreFailed = false;
 try {
-    const savedWorkload = localStorage.getItem("orbit-saved-workload");
+    const savedWorkload = localStorage.getItem(WORKLOAD_KEY) || localStorage.getItem("orbit-saved-workload");
     if (savedWorkload) {
         const parsedWorkload = JSON.parse(savedWorkload);
         if (Array.isArray(parsedWorkload) && parsedWorkload.length > 0 &&
@@ -1272,16 +1545,12 @@ try {
     console.error("Could not restore the saved workload:", error);
     workloadRestoreFailed = true;
 }
-renderWorkload(initialWorkload);
+renderWorkload(initialWorkload, restoredWorkload ? "Saved workload restored from this browser"
+    : workloadRestoreFailed ? "Saved workload was invalid; loaded the sample instead" : "Sample workload ready");
+selectAlgorithm("FCFS", { run: false });
 loadAccentTheme();
 loadAlertThresholds();
-if (restoredWorkload) {
-    $("workloadStatus").textContent = "Saved workload restored from this browser";
-} else if (workloadRestoreFailed) {
-    $("workloadStatus").textContent = "Saved workload was invalid; loaded the sample instead";
-}
 loadStats();
-loadProcesses();
 scheduleMonitor();
 const requestedView = window.location.hash.slice(1);
 switchView(viewLabels[requestedView] ? requestedView : "dashboard");

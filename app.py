@@ -1,4 +1,3 @@
-
 from flask import Flask, render_template, jsonify, request
 import psutil
 import time
@@ -7,11 +6,11 @@ import platform
 import math
 
 app = Flask(__name__)
-start_time = time.time()
 CPU_COUNT = psutil.cpu_count() or 1
 AGING_INTERVAL = 2
 MAX_PROCESSES = 12
 MAX_TOTAL_BURST = 500
+MAX_QUANTUM = 100
 SAMPLE_JOBS = [
     {"name": "Process A", "arrival": 0, "burst": 8, "priority": 3},
     {"name": "Process B", "arrival": 1, "burst": 4, "priority": 1},
@@ -60,46 +59,91 @@ def parse_jobs(value):
     return jobs
 
 
+def fmt(value):
+    value = round(float(value), 2)
+    return str(int(value)) if value.is_integer() else f"{value:g}"
+
+
+MLQ_BANDS = ("1–3", "4–7", "8–10")
+
+
 def schedule_jobs(jobs, algorithm, quantum):
+    """Simulate one CPU scheduling policy.
+
+    Besides the metrics and the Gantt timeline, every dispatch decision is
+    recorded in ``steps`` with a plain-language reason, so the UI can walk
+    the user through how the algorithm built its schedule.
+    """
     pending = sorted(enumerate(jobs), key=lambda item: (item[1]["arrival"], item[0]))
     remaining = [job["burst"] for job in jobs]
     first_start = [None] * len(jobs)
     completion = [None] * len(jobs)
     timeline = []
+    steps = []
+    announced = set()
     ready = []
     clock = 0.0
+
+    def name_of(index):
+        return jobs[index]["name"]
 
     def add_arrivals():
         while pending and pending[0][1]["arrival"] <= clock:
             ready.append(pending.pop(0)[0])
 
-    def effective_priority(index):
+    def waited(index):
         executed = jobs[index]["burst"] - remaining[index]
-        waiting = clock - jobs[index]["arrival"] - executed
-        return max(0, jobs[index]["priority"] - int(waiting // AGING_INTERVAL))
+        return clock - jobs[index]["arrival"] - executed
+
+    def effective_priority(index):
+        return max(0, jobs[index]["priority"] - int(waited(index) // AGING_INTERVAL))
+
+    def new_arrivals():
+        order = sorted(range(len(jobs)), key=lambda i: (jobs[i]["arrival"], i))
+        names = [name_of(i) for i in order if i not in announced and jobs[i]["arrival"] <= clock]
+        announced.update(i for i in order if jobs[i]["arrival"] <= clock)
+        return names
 
     def record(index, duration):
         nonlocal clock
         if first_start[index] is None:
             first_start[index] = clock
-        if timeline and timeline[-1]["name"] == jobs[index]["name"]:
-            timeline[-1]["duration"] = round(timeline[-1]["duration"] + duration, 6)
+        last = timeline[-1] if timeline else None
+        if last and last["name"] == name_of(index) and abs(last["start"] + last["duration"] - clock) < 0.000001:
+            last["duration"] = round(last["duration"] + duration, 6)
         else:
-            timeline.append({
-                "name": jobs[index]["name"],
-                "start": round(clock, 6),
-                "duration": round(duration, 6)
-            })
+            timeline.append({"name": name_of(index), "start": round(clock, 6), "duration": round(duration, 6)})
         remaining[index] = round(remaining[index] - duration, 6)
         clock = round(clock + duration, 6)
         if remaining[index] <= 0.000001:
             remaining[index] = 0
             completion[index] = clock
 
+    def idle_until(target):
+        nonlocal clock
+        steps.append({
+            "start": round(clock, 6), "end": round(float(target), 6), "process": None,
+            "ready": [], "arrived": new_arrivals(), "continued": False,
+            "reason": f"No process is waiting, so the CPU stays idle until the next arrival at t={fmt(target)}.",
+            "outcome": ""
+        })
+        clock = float(target)
+
+    def run_step(index, duration, ready_entries, reason, outcome_fn):
+        start = clock
+        arrived = new_arrivals()
+        continued = bool(steps) and steps[-1]["process"] == name_of(index) and abs(steps[-1]["end"] - start) < 0.000001
+        record(index, duration)
+        outcome = f"{name_of(index)} finishes at t={fmt(clock)}." if remaining[index] == 0 else outcome_fn()
+        steps.append({
+            "start": round(start, 6), "end": round(clock, 6), "process": name_of(index),
+            "ready": ready_entries, "arrived": arrived, "continued": continued,
+            "reason": reason, "outcome": outcome
+        })
+
     if algorithm == "MLFQ":
         queues = [[], [], []]
-        base_quantum = quantum / 100
-        boost_interval = base_quantum * 8
+        boost_interval = quantum * 8
         next_boost = boost_interval
 
         def admit_mlfq():
@@ -113,21 +157,39 @@ def schedule_jobs(jobs, algorithm, quantum):
                 queues[0] = queues[0] + queues[1] + queues[2]
                 queues[1], queues[2] = [], []
             if not any(queues):
-                clock = float(pending[0][1]["arrival"])
+                idle_until(pending[0][1]["arrival"])
                 continue
 
             level = next(index for index, queue in enumerate(queues) if queue)
+            entries = [{"name": name_of(i), "note": f"Q{lvl + 1} · {fmt(remaining[i])} left"}
+                       for lvl, queue in enumerate(queues) for i in queue]
             index = queues[level].pop(0)
-            quantum_limit = base_quantum * (2 ** level)
-            boost_limit = max(0, next_boost - clock)
-            duration = min(remaining[index], quantum_limit, boost_limit)
+            quantum_limit = quantum * (2 ** level)
+            duration = min(remaining[index], quantum_limit, max(0, next_boost - clock))
             preempt_at_arrival = False
             if level > 0 and pending:
                 until_arrival = pending[0][1]["arrival"] - clock
                 if 0 < until_arrival < duration:
                     duration = until_arrival
                     preempt_at_arrival = True
-            record(index, duration)
+            boosting = clock + duration >= next_boost - 0.000001
+            full_slice = duration >= quantum_limit - 0.000001
+            reason = (f"Queue {level + 1} is the highest non-empty queue and {name_of(index)} is at its front. "
+                      f"Queue {level + 1} allows a quantum of {fmt(quantum_limit)} unit(s).")
+
+            def mlfq_outcome():
+                if boosting:
+                    return f"Priority boost at t={fmt(clock)}: every unfinished process moves back to Queue 1."
+                if preempt_at_arrival:
+                    return (f"A new process enters Queue 1 at t={fmt(clock)} and preempts {name_of(index)}, "
+                            f"which keeps its place in Queue {level + 1}.")
+                if full_slice and level < 2:
+                    return f"{name_of(index)} used its full quantum, so it is demoted to Queue {level + 2}."
+                if full_slice:
+                    return f"{name_of(index)} used its full quantum and stays in the lowest queue (Queue 3)."
+                return f"{name_of(index)} returns to Queue {level + 1}."
+
+            run_step(index, duration, entries, reason, mlfq_outcome)
             admit_mlfq()
 
             if clock >= next_boost:
@@ -139,13 +201,12 @@ def schedule_jobs(jobs, algorithm, quantum):
             elif remaining[index] > 0:
                 if preempt_at_arrival:
                     queues[level].append(index)
-                elif duration >= quantum_limit - 0.000001:
+                elif full_slice:
                     queues[min(level + 1, 2)].append(index)
                 else:
                     queues[level].append(index)
     elif algorithm == "Multilevel Queue":
         queues = [[], [], []]
-        time_slice = quantum / 100
 
         def queue_level(index):
             priority = jobs[index]["priority"]
@@ -159,11 +220,14 @@ def schedule_jobs(jobs, algorithm, quantum):
         while pending or any(queues):
             admit_mlq()
             if not any(queues):
-                clock = float(pending[0][1]["arrival"])
+                idle_until(pending[0][1]["arrival"])
                 continue
             level = next(index for index, queue in enumerate(queues) if queue)
+            entries = [{"name": name_of(i), "note": f"Q{lvl + 1} · {fmt(remaining[i])} left"}
+                       for lvl, queue in enumerate(queues) for i in queue]
             index = queues[level].pop(0)
-            duration = min(time_slice, remaining[index])
+            duration = min(quantum, remaining[index])
+            preempted = False
             if pending:
                 until_arrival = pending[0][1]["arrival"] - clock
                 if 0 < until_arrival < duration:
@@ -175,61 +239,115 @@ def schedule_jobs(jobs, algorithm, quantum):
                     )
                     if highest_new_queue < level:
                         duration = until_arrival
-            record(index, duration)
+                        preempted = True
+            reason = (f"Queue {level + 1} (priorities {MLQ_BANDS[level]}) is the highest non-empty queue. "
+                      f"{name_of(index)} is at its front and runs for up to {fmt(quantum)} unit(s).")
+
+            def mlq_outcome():
+                if preempted:
+                    return (f"A process for a higher queue arrives at t={fmt(clock)}, so {name_of(index)} is "
+                            f"preempted and returns to Queue {level + 1}.")
+                return (f"Time slice used; {name_of(index)} ({fmt(remaining[index])} left) goes to the back "
+                        f"of Queue {level + 1}.")
+
+            run_step(index, duration, entries, reason, mlq_outcome)
             admit_mlq()
             if remaining[index] > 0:
                 queues[level].append(index)
     elif algorithm == "Round Robin":
         queue = []
-        time_slice = quantum / 100
         while pending or queue:
             while pending and pending[0][1]["arrival"] <= clock:
                 queue.append(pending.pop(0)[0])
             if not queue:
-                clock = float(pending[0][1]["arrival"])
+                idle_until(pending[0][1]["arrival"])
                 continue
+            entries = [{"name": name_of(i), "note": f"{fmt(remaining[i])} left"} for i in queue]
             index = queue.pop(0)
-            duration = min(time_slice, remaining[index])
-            record(index, duration)
+            reason = (f"{name_of(index)} is at the front of the ready queue, so it gets the CPU "
+                      f"for up to one quantum ({fmt(quantum)} unit(s)).")
+            run_step(index, min(quantum, remaining[index]), entries, reason, lambda: (
+                f"Quantum used up; {name_of(index)} ({fmt(remaining[index])} left) moves to the back of the "
+                "queue, behind any process that arrived during its turn."))
             while pending and pending[0][1]["arrival"] <= clock:
                 queue.append(pending.pop(0)[0])
             if remaining[index] > 0:
                 queue.append(index)
     else:
+        def response_ratio(i):
+            return (waited(i) + remaining[i]) / remaining[i]
+
+        def aging_label(i):
+            if effective_priority(i) != jobs[i]["priority"]:
+                return f"priority {jobs[i]['priority']}→{effective_priority(i)}"
+            return f"priority {jobs[i]['priority']}"
+
+        def aging_reason(i):
+            reason = f"{name_of(i)} has the best effective priority ({effective_priority(i)})"
+            if effective_priority(i) != jobs[i]["priority"]:
+                return reason + f", improved from {jobs[i]['priority']} after waiting {fmt(waited(i))} units."
+            return reason + "; a lower number means a higher priority."
+
+        # For each policy: the key that picks a process, the label shown beside
+        # every candidate, and the sentence that explains why the winner was picked.
+        policies = {
+            "FCFS": (lambda i: jobs[i]["arrival"],
+                     lambda i: f"arrived t={jobs[i]['arrival']}",
+                     lambda i: f"{name_of(i)} arrived first (t={jobs[i]['arrival']}), so it is at the head of the ready queue."),
+            "SJF": (lambda i: remaining[i],
+                    lambda i: f"burst {jobs[i]['burst']}",
+                    lambda i: f"{name_of(i)} has the shortest CPU burst ({jobs[i]['burst']}) of the ready processes."),
+            "SRTF": (lambda i: remaining[i],
+                     lambda i: f"{fmt(remaining[i])} left",
+                     lambda i: f"{name_of(i)} has the least remaining CPU time ({fmt(remaining[i])})."),
+            "LJF": (lambda i: -remaining[i],
+                    lambda i: f"burst {jobs[i]['burst']}",
+                    lambda i: f"{name_of(i)} has the longest CPU burst ({jobs[i]['burst']}) of the ready processes."),
+            "LRTF": (lambda i: -remaining[i],
+                     lambda i: f"{fmt(remaining[i])} left",
+                     lambda i: f"{name_of(i)} has the most remaining CPU time ({fmt(remaining[i])})."),
+            "HRRN": (lambda i: -response_ratio(i),
+                     lambda i: f"ratio {response_ratio(i):.2f}",
+                     lambda i: (f"{name_of(i)} has the highest response ratio: ({fmt(waited(i))} waited + "
+                                f"{fmt(remaining[i])} burst) ÷ {fmt(remaining[i])} = {response_ratio(i):.2f}.")),
+            "Priority": (lambda i: jobs[i]["priority"],
+                         lambda i: f"priority {jobs[i]['priority']}",
+                         lambda i: f"{name_of(i)} has the best priority ({jobs[i]['priority']}); a lower number means a higher priority."),
+            "Aging": (effective_priority, aging_label, aging_reason),
+        }
+        policies["Priority Preemptive"] = policies["Priority"]
+        sort_key, label, explain = policies[algorithm]
+        preemptive = algorithm in {"SRTF", "LRTF", "Priority Preemptive"}
+
         while pending or ready:
             add_arrivals()
             if not ready:
-                clock = float(pending[0][1]["arrival"])
+                idle_until(pending[0][1]["arrival"])
                 continue
 
-            if algorithm in {"SJF", "SRTF"}:
-                index = min(ready, key=lambda i: (remaining[i], jobs[i]["arrival"], i))
-            elif algorithm in {"LJF", "LRTF"}:
-                index = min(ready, key=lambda i: (-remaining[i], jobs[i]["arrival"], i))
-            elif algorithm == "HRRN":
-                def response_ratio(i):
-                    executed = jobs[i]["burst"] - remaining[i]
-                    waiting = clock - jobs[i]["arrival"] - executed
-                    return -((waiting + remaining[i]) / remaining[i])
-                index = min(ready, key=lambda i: (response_ratio(i), jobs[i]["arrival"], i))
-            elif algorithm in {"Priority", "Priority Preemptive"}:
-                index = min(ready, key=lambda i: (jobs[i]["priority"], jobs[i]["arrival"], i))
-            elif algorithm == "Aging":
-                index = min(ready, key=lambda i: (effective_priority(i), jobs[i]["arrival"], i))
+            index = min(ready, key=lambda i: (sort_key(i), jobs[i]["arrival"], i))
+            entries = [{"name": name_of(i), "note": label(i)} for i in ready]
+            if len(ready) == 1:
+                reason = f"{name_of(index)} is the only process in the ready queue."
             else:
-                index = ready[0]
+                reason = explain(index)
+                best = sort_key(index)
+                if algorithm != "FCFS" and sum(abs(sort_key(i) - best) < 0.000001 for i in ready) > 1:
+                    reason += " The tie is broken by earlier arrival."
             ready.remove(index)
 
-            if algorithm in {"SRTF", "LRTF", "Priority Preemptive"}:
+            if preemptive:
                 duration = remaining[index]
                 if pending:
                     duration = min(duration, pending[0][1]["arrival"] - clock)
-                record(index, duration)
+                run_step(index, duration, entries, reason, lambda: (
+                    f"A new process arrives at t={fmt(clock)}, so the scheduler compares again. "
+                    f"{name_of(index)} still needs {fmt(remaining[index])} unit(s)."))
                 add_arrivals()
                 if remaining[index] > 0:
                     ready.append(index)
             else:
-                record(index, remaining[index])
+                run_step(index, remaining[index], entries, reason, lambda: "")
                 add_arrivals()
 
     results = []
@@ -242,20 +360,23 @@ def schedule_jobs(jobs, algorithm, quantum):
             "waiting": round(waiting, 2),
             "turnaround": round(turnaround, 2),
             "response": round(response, 2),
-            "completion": round(completion[index], 2)
+            "completion": round(completion[index], 2),
+            "first_start": round(first_start[index], 2)
         })
 
     finish_time = max(completion)
     total_burst = sum(job["burst"] for job in jobs)
     return {
         "algorithm": algorithm,
+        "quantum": quantum,
         "results": results,
         "average_waiting": round(sum(result["waiting"] for result in results) / len(results), 2),
         "average_response": round(sum(result["response"] for result in results) / len(results), 2),
         "average_turnaround": round(sum(result["turnaround"] for result in results) / len(results), 2),
         "cpu_utilization": round(total_burst / finish_time * 100, 2) if finish_time else 0,
         "throughput": round(len(jobs) / finish_time, 3) if finish_time else 0,
-        "timeline": timeline
+        "timeline": timeline,
+        "steps": steps
     }
 
 
@@ -539,7 +660,7 @@ def simulate_partition_allocation(partitions, processes, algorithm):
 
 @app.route("/")
 def dashboard():
-    return render_template("index.html", aging_interval=AGING_INTERVAL)
+    return render_template("index.html")
 
 
 @app.route("/api/stats")
@@ -623,16 +744,12 @@ def simulate():
         "Aging", "Round Robin", "MLFQ", "Multilevel Queue"
     }:
         return jsonify({"error": "Choose a supported scheduling algorithm."}), 400
-    try:
-        quantum_value = data.get("quantum", 100)
-        if isinstance(quantum_value, bool):
-            raise ValueError
-        quantum = int(quantum_value)
-        if isinstance(quantum_value, float) and not quantum_value.is_integer():
-            raise ValueError
-        quantum = max(1, min(quantum, 10000))
-    except (TypeError, ValueError):
-        return jsonify({"error": "Time quantum must be a whole number."}), 400
+    # The time quantum uses the same time units as arrival and burst times.
+    quantum = data.get("quantum", 2)
+    if isinstance(quantum, float) and quantum.is_integer():
+        quantum = int(quantum)
+    if isinstance(quantum, bool) or not isinstance(quantum, int) or not 1 <= quantum <= MAX_QUANTUM:
+        return jsonify({"error": f"Time quantum must be a whole number from 1 to {MAX_QUANTUM}."}), 400
 
     try:
         jobs = parse_jobs(data.get("jobs"))
