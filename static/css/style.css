@@ -676,3 +676,47 @@ body[data-accent] .quick-action:hover { border-color: color-mix(in srgb, var(--a
     .walk-title { font-size: 14px; }
 }
 .banker-help { margin-bottom: 12px; }
+
+/* Quick jump and process details */
+.quick-open-button { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 9px; border: 1px solid #263653; border-radius: 8px; color: #aebbd4; background: #111a2b; font-size: 11.5px; cursor: pointer; }
+.quick-open-button:hover { border-color: #4c70b8; color: #edf3ff; background: #172541; }
+.quick-open-button > span { font-size: 15px; }
+.quick-open-button kbd { padding: 2px 4px; border: 1px solid #354361; border-radius: 4px; color: #7f8eaa; font: 9px ui-monospace, monospace; }
+.inspect-process { padding: 5px 8px; border: 1px solid #344875; border-radius: 6px; color: #b9cbff; background: #152346; font-size: 11px; cursor: pointer; }
+.inspect-process:hover { border-color: #5595ff; color: #fff; background: #1a3976; }
+.process-dialog { width: min(540px, calc(100vw - 28px)); padding: 22px; border: 1px solid #384878; border-radius: 16px; color: #edf2ff; background: linear-gradient(145deg, #171f40, #0e152b); box-shadow: 0 24px 90px #000b; }
+.process-dialog::backdrop { background: #050916c9; backdrop-filter: blur(5px); }
+.quick-dialog { position: fixed; inset: 12vh 0 auto; width: min(580px, calc(100vw - 28px)); max-height: 76vh; padding: 18px; overflow: hidden; border: 1px solid #344875; border-radius: 15px; color: #edf2ff; background: linear-gradient(145deg, #171f40, #0e152b); box-shadow: 0 24px 90px #000b; }
+.quick-dialog::backdrop { background: #050916c9; backdrop-filter: blur(5px); }
+.quick-dialog-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.quick-dialog-head .eyebrow { margin: 0 0 5px; color: #7d9cff; font-size: 10px; }
+.quick-dialog-head h2 { margin: 0; font-size: 16px; }
+.quick-dialog .dialog-close { flex: 0 0 auto; }
+.quick-search { display: flex; align-items: center; gap: 9px; margin: 15px 0 10px; padding: 0 12px; border: 1px solid #35466f; border-radius: 9px; background: #0b1328; }
+.quick-search > span { color: #91a6d2; font-size: 18px; }
+.quick-search input { width: 100%; min-height: 42px; border: 0; outline: 0; color: #f0f3ff; background: transparent; font-size: 12px; }
+.quick-search input::placeholder { color: #74819d; }
+.quick-commands { display: grid; max-height: min(52vh, 430px); gap: 4px; overflow-y: auto; }
+.quick-command { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 9px; border: 1px solid transparent; border-radius: 8px; color: #dce5fb; text-align: left; background: transparent; cursor: pointer; }
+.quick-command:hover, .quick-command:focus-visible { border-color: #314b7e; outline: none; background: #192747; }
+.quick-command-icon { display: grid; flex: 0 0 28px; height: 28px; place-items: center; border-radius: 8px; color: #9db9ff; background: #25375e; font-size: 15px; }
+.quick-command-copy { display: grid; min-width: 0; gap: 3px; }
+.quick-command-copy strong { font-size: 11px; font-weight: 600; }
+.quick-command-copy small { overflow: hidden; color: #8b9abb; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.quick-command-category { margin-left: auto; color: #7889ac; font-size: 10px; }
+.quick-no-results { padding: 12px; color: #9baaca; font-size: 11px; }
+.quick-hint { margin: 9px 2px 0; color: #7583a2; font-size: 11px; }
+.dialog-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.dialog-top .eyebrow { margin-bottom: 6px; color: #7d9cff; }
+.dialog-top h2 { margin: 0; color: #f3f5ff; font-size: 20px; overflow-wrap: anywhere; }
+.dialog-close { width: 31px; height: 31px; border: 1px solid #33436d; border-radius: 8px; color: #b4c1e2; background: #131d39; font-size: 19px; cursor: pointer; }
+.process-inspector-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 20px; }
+.process-inspector-grid div { min-width: 0; padding: 11px; border: 1px solid #29365d; border-radius: 8px; background: #10182f; }
+.process-inspector-grid span, .process-inspector-grid strong { display: block; }
+.process-inspector-grid span { color: #8291b4; font-size: 11px; }
+.process-inspector-grid strong { overflow: hidden; margin-top: 5px; color: #e4ebff; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) {
+    .quick-open-button { gap: 4px; min-height: 30px; padding: 0 7px; font-size: 11px; }
+    .quick-open-button kbd { display: none; }
+    #exportProcesses { min-height: 35px; padding: 0 8px; font-size: 11px; }
+}

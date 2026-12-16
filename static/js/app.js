@@ -3,7 +3,9 @@ const $ = id => document.getElementById(id);
 
 async function fetchJSON(url, options) {
     const response = await fetch(url, options);
-    const data = await response.json();
+    const data = await response.json().catch(() => {
+        throw new Error("The app needs a restart. Stop it with Ctrl+C, run python3 app.py again, then refresh this page.");
+    });
     if (!response.ok) {
         throw new Error(data.error || `Request failed (${response.status})`);
     }
@@ -54,15 +56,22 @@ function showError(id, error) {
 }
 
 // ---------- Dashboard ----------
+// Each chart draws one or more lines. "B/s" charts show a speed.
 const CHARTS = {
-    cpu: { title: "CPU utilization", key: "cpu", unit: "%", color: "#289bff" },
-    memory: { title: "Memory usage", key: "memory", unit: "%", color: "#16d996" },
-    processes: { title: "Active processes", key: "processes", unit: "", color: "#ae70ff" }
+    cpu: { title: "CPU utilization", unit: "%", lines: [["cpu", "CPU utilization", "#289bff"]] },
+    memory: { title: "Memory usage", unit: "%", lines: [["memory", "Memory usage", "#16d996"]] },
+    processes: { title: "Active processes", unit: "", lines: [["processes", "Active processes", "#ae70ff"]] },
+    disk: { title: "Disk I/O", unit: "B/s", lines: [["disk_read", "Read", "#289bff"], ["disk_write", "Write", "#ffb45e"]] },
+    cores: { title: "CPU cores", unit: "%", lines: [] },
+    network: { title: "Network", unit: "B/s", lines: [["network_received", "Received", "#16d996"], ["network_sent", "Sent", "#ae70ff"]] }
 };
+const TOTALS = ["disk_read", "disk_write", "network_received", "network_sent"];
 const resourceHistory = [];
 let selectedChart = "cpu";
 let currentProcesses = [];
 let paused = false;
+let lastTotals = null;
+let refreshTimer = null;
 
 async function loadSystem() {
     try {
@@ -79,8 +88,15 @@ async function loadSystem() {
         $("resourceHealth").classList.toggle("warning", high.length > 0);
         $("resourceHealth").innerHTML = `<i></i> ${high.length ? `High ${high.join(" and ")} usage` : "Resources healthy"}`;
         currentProcesses = data.processes;
-        resourceHistory.push({ time: Date.now(), cpu: data.cpu, memory: data.memory, processes: data.processes.length });
-        if (resourceHistory.length > 30) resourceHistory.shift();
+        const point = { time: Date.now(), cpu: data.cpu, memory: data.memory, processes: data.processes.length };
+        data.cores.forEach((value, index) => { point[`core${index}`] = value; });
+        CHARTS.cores.lines = data.cores.map((_, index) => [`core${index}`, `Core ${index + 1}`, PROCESS_COLORS[index % PROCESS_COLORS.length]]);
+        // Speed = bytes moved since the last reading / seconds passed.
+        const seconds = lastTotals ? Math.max(0.1, (point.time - lastTotals.time) / 1000) : 1;
+        TOTALS.forEach(key => { point[key] = lastTotals ? Math.max(0, data[key] - lastTotals[key]) / seconds : 0; });
+        lastTotals = { ...data, time: point.time };
+        resourceHistory.push(point);
+        while (Date.now() - resourceHistory[0].time > 60000) resourceHistory.shift();
         renderProcesses();
         drawMetricSparklines();
         drawResourceChart();
@@ -89,6 +105,14 @@ async function loadSystem() {
         console.error(error);
         setOnline(false);
     }
+}
+
+function formatReading(value, unit) {
+    if (unit === "%") return `${value.toFixed(1)}%`;
+    if (unit !== "B/s") return String(Math.round(value));
+    if (value < 1024) return `${Math.round(value)} B/s`;
+    if (value < 1024 ** 2) return `${(value / 1024).toFixed(1)} KB/s`;
+    return `${(value / 1024 ** 2).toFixed(1)} MB/s`;
 }
 
 function setOnline(online) {
@@ -125,19 +149,23 @@ function drawResourceChart() {
     const width = bounds.width;
     const height = bounds.height;
     if (!width || !height) return;
-    const left = 48;
+    const left = CHARTS[selectedChart].unit === "B/s" ? 72 : 48;
     const right = width - 10;
     const top = 16;
     const bottom = height - 26;
     context.clearRect(0, 0, width, height);
     $("chartEmpty").classList.toggle("hidden", resourceHistory.length > 0);
-    const { title, key, color, unit } = CHARTS[selectedChart];
-    const values = resourceHistory.map(point => point[key]);
-    const axisMax = unit ? 100 : Math.max(1, Math.ceil(Math.max(0, ...values) * 1.15));
+    const { title, unit, lines } = CHARTS[selectedChart];
+    const latest = resourceHistory[resourceHistory.length - 1];
+    const highest = Math.max(0, ...resourceHistory.flatMap(point => lines.map(([key]) => point[key])));
+    const axisMax = unit === "%" ? 100 : Math.max(unit ? 1024 : 1, Math.ceil(highest * 1.15));
     $("chartTitle").textContent = title;
-    canvas.setAttribute("aria-label", `Live ${title.toLowerCase()} over the last minute`);
-    $("chartCurrent").textContent = values.length ? `${title}: ${values[values.length - 1].toFixed(unit ? 1 : 0)}${unit}` : "Waiting for readings";
-    $("chartLegend").innerHTML = `<span><i style="background:${color}"></i>${title}</span>`;
+    canvas.setAttribute("aria-label", `Live ${title} over the last minute`);
+    let reading = "Waiting for readings";
+    if (latest && selectedChart === "cores") reading = `${plural(lines.length, "core")} · busiest ${Math.max(...lines.map(([key]) => latest[key])).toFixed(1)}%`;
+    else if (latest) reading = lines.map(([key, label]) => `${label}: ${formatReading(latest[key], unit)}`).join(" · ");
+    $("chartCurrent").textContent = reading;
+    $("chartLegend").innerHTML = lines.map(([, label, color]) => `<span><i style="background:${color}"></i>${label}</span>`).join("");
 
     context.font = "10px DM Sans, Segoe UI, sans-serif";
     context.textAlign = "right";
@@ -153,30 +181,35 @@ function drawResourceChart() {
         context.lineTo(right, y);
         context.stroke();
         context.fillStyle = "#9aa6cf";
-        const label = `${Math.round(value)}${unit}`;
+        const label = unit === "B/s" ? formatReading(value, unit) : `${Math.round(value)}${unit}`;
         context.fillText(label, left - 9, y);
     }
 
     if (!resourceHistory.length) return;
-    const points = values.map((value, index) => ({
-        x: values.length === 1 ? (left + right) / 2 : left + index / (values.length - 1) * (right - left),
-        y: bottom - Math.min(axisMax, value) / axisMax * (bottom - top)
-    }));
-    const gradient = context.createLinearGradient(0, top, 0, bottom);
-    gradient.addColorStop(0, `${color}66`);
-    gradient.addColorStop(1, `${color}03`);
-    context.beginPath();
-    context.moveTo(points[0].x, bottom);
-    points.forEach(point => context.lineTo(point.x, point.y));
-    context.lineTo(points[points.length - 1].x, bottom);
-    context.fillStyle = gradient;
-    context.fill();
-    context.beginPath();
-    points.forEach(point => context.lineTo(point.x, point.y));
-    context.strokeStyle = color;
-    context.lineWidth = 2.5;
-    context.lineJoin = "round";
-    context.stroke();
+    const count = resourceHistory.length;
+    const xAt = index => count === 1 ? (left + right) / 2 : left + index / (count - 1) * (right - left);
+    lines.forEach(([key, , color]) => {
+        const points = resourceHistory.map((point, index) => ({
+            x: xAt(index), y: bottom - Math.min(axisMax, point[key]) / axisMax * (bottom - top)
+        }));
+        if (lines.length === 1) {
+            const gradient = context.createLinearGradient(0, top, 0, bottom);
+            gradient.addColorStop(0, `${color}66`);
+            gradient.addColorStop(1, `${color}03`);
+            context.beginPath();
+            context.moveTo(points[0].x, bottom);
+            points.forEach(point => context.lineTo(point.x, point.y));
+            context.lineTo(points[count - 1].x, bottom);
+            context.fillStyle = gradient;
+            context.fill();
+        }
+        context.beginPath();
+        points.forEach(point => context.lineTo(point.x, point.y));
+        context.strokeStyle = color;
+        context.lineWidth = lines.length > 2 ? 1.5 : 2.5;
+        context.lineJoin = "round";
+        context.stroke();
+    });
 
     context.textAlign = "center";
     context.textBaseline = "top";
@@ -185,25 +218,30 @@ function drawResourceChart() {
     for (let index = 0; index < ticks; index += 1) {
         const pointIndex = ticks === 1 ? resourceHistory.length - 1 : Math.round(index / (ticks - 1) * (resourceHistory.length - 1));
         const point = resourceHistory[pointIndex];
-        const x = points[pointIndex].x;
+        const x = xAt(pointIndex);
         context.beginPath(); context.moveTo(x, top); context.lineTo(x, bottom); context.strokeStyle = "#ffffff0b"; context.stroke();
         context.fillText(new Date(point.time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }), x, bottom + 7);
     }
 }
 
-function renderProcesses() {
+// The processes that match the search box, in the chosen order.
+function visibleProcesses() {
     const query = $("processSearch").value.trim().toLocaleLowerCase();
     const sort = $("processSort").value;
-    const processes = currentProcesses
+    return currentProcesses
         .filter(process => process.name.toLocaleLowerCase().includes(query))
         .sort((a, b) => {
             if (sort === "name") return a.name.localeCompare(b.name);
             if (sort === "pid") return a.pid - b.pid;
             return b[sort] - a[sort];
         });
+}
+
+function renderProcesses() {
+    const processes = visibleProcesses();
     const tbody = $("processTable");
     if (!processes.length) {
-        tbody.innerHTML = `<tr><td colspan="5" class="table-message">${
+        tbody.innerHTML = `<tr><td colspan="7" class="table-message">${
             currentProcesses.length ? "No processes match your search." : "No processes found."
         }</td></tr>`;
         $("processSummary").textContent = currentProcesses.length
@@ -222,10 +260,72 @@ function renderProcesses() {
             <td>${Number(process.pid)}</td>
             <td class="memory-cell"><span class="memory-reading"><span>${cpu.toFixed(1)}%</span><span class="memory-track cpu-track"><i style="width:${cpu}%"></i></span></span></td>
             <td class="memory-cell"><span class="memory-reading"><span>${memory.toFixed(2)}%</span><span class="memory-track"><i style="width:${memory}%"></i></span></span></td>
+            <td>${Number(process.threads)}</td>
             <td><span class="status-tag ${escapeHTML(status)}">${escapeHTML(status)}</span></td>
+            <td><button class="inspect-process" type="button" data-pid="${Number(process.pid)}">Inspect</button></td>
         </tr>`;
     }).join("");
     $("processSummary").textContent = `Showing ${processes.length} of ${currentProcesses.length} processes`;
+}
+
+function inspectProcess(pid) {
+    const process = currentProcesses.find(item => item.pid === pid);
+    if (!process) return;
+    const details = {
+        Name: process.name, Pid: process.pid, Cpu: `${process.cpu.toFixed(1)}%`, Memory: `${process.memory.toFixed(1)}%`,
+        Rss: `${process.memory_mb} MB`, Threads: process.threads, Status: process.status, User: process.user,
+        Created: process.started ? new Date(process.started * 1000).toLocaleString() : "Unknown"
+    };
+    Object.entries(details).forEach(([key, value]) => { $(`inspect${key}`).textContent = value; });
+    $("processDialog").showModal();
+}
+
+function exportProcesses() {
+    const columns = ["name", "pid", "cpu", "memory", "threads", "status"];
+    // Quote every value, and stop spreadsheets from running a name as a formula.
+    const cell = value => `"${String(value).replace(/^[=+\-@]/, "'$&").replace(/"/g, '""')}"`;
+    const rows = [columns, ...visibleProcesses().map(process => columns.map(column => process[column]))];
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([rows.map(row => row.map(cell).join(",")).join("\r\n")], { type: "text/csv" }));
+    link.download = "processes.csv";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function startRefreshing() {
+    clearInterval(refreshTimer);
+    refreshTimer = setInterval(() => { if (!paused && !document.hidden) loadSystem(); }, Number($("refreshRate").value));
+}
+
+// ---------- Quick jump ----------
+const QUICK_COMMANDS = [
+    ["⌂", "Dashboard", "Live CPU, memory and processes", "dashboard"],
+    ["▱", "CPU Scheduling", "FCFS, SJF, SRTF, Priority, Round Robin", "cpu"],
+    ["▦", "Memory Manager", "FIFO, LRU, Optimal", "memory"],
+    ["◉", "Disk Scheduling", "FCFS, SSTF, SCAN, C-SCAN", "disk"],
+    ["⬡", "Deadlock & Safety", "Banker's algorithm", "deadlock"]
+];
+
+function renderQuickCommands() {
+    const query = $("quickSearch").value.trim().toLowerCase();
+    const matches = QUICK_COMMANDS.filter(([, label, detail]) => `${label} ${detail}`.toLowerCase().includes(query));
+    $("quickCommands").innerHTML = matches.map(([icon, label, detail, page]) => `<button class="quick-command" type="button" data-page="${page}">
+        <span class="quick-command-icon" aria-hidden="true">${icon}</span><span class="quick-command-copy"><strong>${escapeHTML(label)}</strong><small>${escapeHTML(detail)}</small></span></button>`).join("")
+        || `<p class="quick-no-results">Nothing matches your search.</p>`;
+}
+
+function openQuickJump() {
+    if ($("quickDialog").open) return;
+    $("quickSearch").value = "";
+    renderQuickCommands();
+    $("quickDialog").showModal();
+    $("quickSearch").focus();
+}
+
+function runQuickCommand(button) {
+    if (!button) return;
+    $("quickDialog").close();
+    location.hash = button.dataset.page;
 }
 
 // ---------- CPU scheduling ----------
@@ -685,6 +785,33 @@ $("pauseMonitor").addEventListener("click", () => {
     $("pauseMonitor").textContent = paused ? "Resume live updates" : "Pause live updates";
 });
 
+$("processTable").addEventListener("click", event => {
+    if (event.target.matches(".inspect-process")) inspectProcess(Number(event.target.dataset.pid));
+});
+$("exportProcesses").addEventListener("click", exportProcesses);
+$("refreshRate").addEventListener("change", startRefreshing);
+
+$("quickOpen").addEventListener("click", openQuickJump);
+$("quickClose").addEventListener("click", () => $("quickDialog").close());
+$("quickSearch").addEventListener("input", renderQuickCommands);
+$("quickCommands").addEventListener("click", event => runQuickCommand(event.target.closest(".quick-command")));
+$("quickDialog").addEventListener("click", event => { if (event.target === $("quickDialog")) $("quickDialog").close(); });
+$("quickDialog").addEventListener("keydown", event => {
+    const buttons = [...document.querySelectorAll(".quick-command")];
+    const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (move && buttons.length) {
+        event.preventDefault();
+        const current = buttons.indexOf(document.activeElement);
+        buttons[current < 0 ? (move > 0 ? 0 : buttons.length - 1) : (current + move + buttons.length) % buttons.length].focus();
+    } else if (event.key === "Enter" && event.target.id === "quickSearch") {
+        event.preventDefault();
+        runQuickCommand(buttons[0]);
+    }
+});
+document.addEventListener("keydown", event => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") { event.preventDefault(); openQuickJump(); }
+});
+
 $("algorithmTabs").addEventListener("click", event => {
     const tab = event.target.closest(".algorithm-tab");
     if (tab) selectAlgorithm(tab.dataset.algorithm);
@@ -742,4 +869,4 @@ runDisk(false);
 runBanker();
 showPage();
 loadSystem();
-setInterval(() => { if (!paused && !document.hidden) loadSystem(); }, 2000);
+startRefreshing();

@@ -23,7 +23,11 @@ class AppTests(unittest.TestCase):
 
     def test_page_and_system_data(self):
         self.assertEqual(self.client.get("/").status_code, 200)
-        self.assertIn("cpu", self.client.get("/api/system").get_json())
+        data = self.client.get("/api/system").get_json()
+        for key in ("cpu", "cores", "memory", "uptime", "disk_read", "disk_write", "network_received", "network_sent"):
+            self.assertIn(key, data)
+        for key in ("pid", "name", "cpu", "memory", "memory_mb", "threads", "user", "started", "status"):
+            self.assertIn(key, data["processes"][0])
 
     def test_cpu_average_waiting(self):
         expected = {"FCFS": 8.75, "SJF": 7.75, "SRTF": 6.5, "Priority": 7.75, "Round Robin": 12.75}

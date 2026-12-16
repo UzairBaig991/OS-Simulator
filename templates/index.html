@@ -34,6 +34,7 @@
         <header class="topbar">
             <div class="breadcrumb">OS WORKSPACE <span>/</span> <b id="breadcrumbCurrent">DASHBOARD</b></div>
             <div class="topbar-right">
+                <button id="quickOpen" class="quick-open-button" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K"><span aria-hidden="true">⌕</span> Quick jump <kbd>Ctrl K</kbd></button>
                 <span id="lastUpdated" class="last-updated">Waiting for first reading</span>
                 <span id="systemStatus" class="system-status"><i></i> Connecting</span>
             </div>
@@ -97,6 +98,9 @@
                     <button class="chart-tab active" type="button" data-chart="cpu" aria-pressed="true">CPU</button>
                     <button class="chart-tab" type="button" data-chart="memory" aria-pressed="false">Memory</button>
                     <button class="chart-tab" type="button" data-chart="processes" aria-pressed="false">Processes</button>
+                    <button class="chart-tab" type="button" data-chart="disk" aria-pressed="false">Disk I/O</button>
+                    <button class="chart-tab" type="button" data-chart="cores" aria-pressed="false">Cores</button>
+                    <button class="chart-tab" type="button" data-chart="network" aria-pressed="false">Network</button>
                 </div>
             </div>
             <div class="chart-wrap">
@@ -117,15 +121,16 @@
                             <option value="cpu">CPU</option><option value="memory">Memory</option><option value="name">Name</option><option value="pid">PID</option>
                         </select>
                     </label>
+                    <button id="exportProcesses" class="button button-secondary" type="button">Export CSV</button>
                 </div>
             </div>
             <div class="table-wrap">
                 <table>
-                    <thead><tr><th scope="col">PROCESS</th><th scope="col">PID</th><th scope="col">CPU</th><th scope="col">MEMORY</th><th scope="col">STATUS</th></tr></thead>
-                    <tbody id="processTable"><tr><td colspan="5" class="table-message">Loading processes…</td></tr></tbody>
+                    <thead><tr><th scope="col">PROCESS</th><th scope="col">PID</th><th scope="col">CPU</th><th scope="col">MEMORY</th><th scope="col">THREADS</th><th scope="col">STATUS</th><th scope="col"><span class="sr-only">Details</span></th></tr></thead>
+                    <tbody id="processTable"><tr><td colspan="7" class="table-message">Loading processes…</td></tr></tbody>
                 </table>
             </div>
-            <div class="table-footer"><span id="processSummary">Refreshing automatically</span><div class="live-controls"><button id="pauseMonitor" class="text-button" type="button">Pause live updates</button></div></div>
+            <div class="table-footer"><span id="processSummary">Refreshing automatically</span><div class="live-controls"><label>Refresh <select id="refreshRate" aria-label="Refresh interval"><option value="2000" selected>2 sec</option><option value="5000">5 sec</option><option value="10000">10 sec</option></select></label><button id="pauseMonitor" class="text-button" type="button">Pause live updates</button></div></div>
         </section>
         </div>
 
@@ -252,6 +257,22 @@
         </section>
 
         <footer><span class="footer-brand">OS</span> Resource Simulator <span>·</span> Monitor · Simulate · Learn</footer>
+        <dialog id="quickDialog" class="quick-dialog" aria-labelledby="quickTitle">
+            <div class="quick-dialog-head"><div><p class="eyebrow">QUICK ACCESS</p><h2 id="quickTitle">Where do you want to go?</h2></div><button id="quickClose" class="dialog-close" type="button" aria-label="Close quick access">×</button></div>
+            <label class="quick-search"><span aria-hidden="true">⌕</span><input id="quickSearch" type="search" placeholder="Search modules or actions…" autocomplete="off" aria-label="Search modules or actions"></label>
+            <div id="quickCommands" class="quick-commands" role="group" aria-label="Modules and actions"></div>
+            <p class="quick-hint">Use ↑ / ↓ to move · Enter to open · Esc to close</p>
+        </dialog>
+
+        <dialog id="processDialog" class="process-dialog" aria-labelledby="inspectName">
+            <div class="dialog-top"><div><p class="eyebrow">PROCESS INSPECTOR</p><h2 id="inspectName">Process details</h2></div><form method="dialog"><button class="dialog-close" aria-label="Close process details">×</button></form></div>
+            <div class="process-inspector-grid">
+                <div><span>PID</span><strong id="inspectPid">—</strong></div><div><span>CPU</span><strong id="inspectCpu">—</strong></div>
+                <div><span>Memory</span><strong id="inspectMemory">—</strong></div><div><span>Resident memory</span><strong id="inspectRss">—</strong></div>
+                <div><span>Threads</span><strong id="inspectThreads">—</strong></div><div><span>Status</span><strong id="inspectStatus">—</strong></div>
+                <div><span>User</span><strong id="inspectUser">—</strong></div><div><span>Started</span><strong id="inspectCreated">—</strong></div>
+            </div>
+        </dialog>
     </main>
 </div>
 <script src="{{ url_for('static', filename='js/app.js') }}"></script>

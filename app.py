@@ -8,6 +8,7 @@ app = Flask(__name__)
 CPU_COUNT = psutil.cpu_count() or 1
 CPU_ALGORITHMS = ("FCFS", "SJF", "SRTF", "Priority", "Round Robin")
 MEMORY_ALGORITHMS = ("FIFO", "LRU", "Optimal")
+PROCESS_FIELDS = ["pid", "name", "cpu_percent", "memory_percent", "memory_info", "num_threads", "username", "create_time", "status"]
 DISK_ALGORITHMS = ("FCFS", "SSTF", "SCAN", "C-SCAN")
 
 
@@ -219,7 +220,7 @@ def index():
 def system():
     memory = psutil.virtual_memory()
     processes = []
-    for process in psutil.process_iter(["pid", "name", "cpu_percent", "memory_percent", "status"]):
+    for process in psutil.process_iter(PROCESS_FIELDS):
         info = process.info
         processes.append({
             "pid": info["pid"],
@@ -227,14 +228,27 @@ def system():
             # psutil counts 100% per core; show the share of the whole CPU instead.
             "cpu": round(min(100, (info["cpu_percent"] or 0) / CPU_COUNT), 1),
             "memory": round(info["memory_percent"] or 0, 1),
+            "memory_mb": round(info["memory_info"].rss / 1024 ** 2, 1) if info["memory_info"] else 0,
+            "threads": info["num_threads"] or 0,
+            "user": info["username"] or "Unknown",
+            "started": info["create_time"],
             "status": info["status"] or "unknown",
         })
+    cores = psutil.cpu_percent(interval=0.2, percpu=True)
+    disk_io = psutil.disk_io_counters()
+    network = psutil.net_io_counters()
     return jsonify({
-        "cpu": psutil.cpu_percent(interval=0.2),
+        "cpu": round(sum(cores) / len(cores), 1),
+        "cores": cores,
         "memory": memory.percent,
         "memory_used": round(memory.used / 1024 ** 3, 1),
         "memory_total": round(memory.total / 1024 ** 3, 1),
         "uptime": int(time.time() - psutil.boot_time()),
+        # Totals since boot; the page turns them into speeds.
+        "disk_read": disk_io.read_bytes if disk_io else 0,
+        "disk_write": disk_io.write_bytes if disk_io else 0,
+        "network_received": network.bytes_recv if network else 0,
+        "network_sent": network.bytes_sent if network else 0,
         "processes": processes,
     })
 
@@ -289,4 +303,6 @@ def deadlock():
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", debug=os.environ.get("FLASK_DEBUG") == "1")
+    # Restart by itself when a file changes, so the page and the server always match.
+    app.config["TEMPLATES_AUTO_RELOAD"] = True
+    app.run(host="127.0.0.1", debug=os.environ.get("FLASK_DEBUG") == "1", use_reloader=True)
