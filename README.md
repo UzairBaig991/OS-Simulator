@@ -4,7 +4,7 @@ A simple web app for learning the main operating system algorithms.
 
 | Page | What it shows |
 | --- | --- |
-| Dashboard | CPU, memory, disk and the busiest processes on your computer |
+| Dashboard | CPU, memory, uptime and the busiest processes on your computer |
 | CPU Scheduling | FCFS, SJF, SRTF, Priority and Round Robin, explained step by step |
 | Memory | FIFO, LRU and Optimal page replacement |
 | Disk | FCFS, SSTF, SCAN and C-SCAN |

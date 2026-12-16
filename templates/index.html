@@ -3,105 +3,257 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>OS Simulator</title>
-    <link rel="icon" href="data:,">
+    <meta name="theme-color" content="#080d19">
+    <meta name="description" content="Monitor system resources and learn how operating system algorithms work.">
+    <title>OS Resource Simulator</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
-<body>
-<header class="topbar">
-    <a class="brand" href="#dashboard">OS Simulator</a>
-    <nav aria-label="Main navigation">
-        <a href="#dashboard">Dashboard</a>
-        <a href="#cpu">CPU Scheduling</a>
-        <a href="#memory">Memory</a>
-        <a href="#disk">Disk</a>
-        <a href="#deadlock">Deadlock</a>
-    </nav>
-</header>
-
-<main>
-    <section class="page" id="page-dashboard">
-        <h1>Your computer right now</h1>
-        <p class="intro" id="systemInfo">Reading system data…</p>
-        <div class="cards">
-            <article class="card"><h2>CPU</h2><strong id="cpuValue">–</strong><div class="meter"><i id="cpuBar"></i></div><p>In use now</p></article>
-            <article class="card"><h2>Memory</h2><strong id="memoryValue">–</strong><div class="meter"><i id="memoryBar"></i></div><p id="memoryDetail">–</p></article>
-            <article class="card"><h2>Disk</h2><strong id="diskValue">–</strong><div class="meter"><i id="diskBar"></i></div><p id="diskDetail">–</p></article>
-            <article class="card"><h2>Processes</h2><strong id="processCount">–</strong><p id="uptime">–</p></article>
+<body data-accent="mint">
+<div class="app-shell">
+    <aside class="sidebar">
+        <a class="brand" href="#dashboard" data-view="dashboard" aria-label="OS Simulator dashboard">
+            <span class="brand-mark">▦</span>
+            <span><strong>OS Simulator</strong><small>RESOURCE CONTROL</small></span>
+        </a>
+        <p class="nav-label">WORKSPACE</p>
+        <nav aria-label="Main navigation">
+            <a class="nav-link active" href="#dashboard" data-view="dashboard"><span class="nav-icon">⌂</span> Dashboard</a>
+            <a class="nav-link" href="#cpu" data-view="cpu"><span class="nav-icon">▱</span> CPU Scheduling</a>
+            <a class="nav-link" href="#memory" data-view="memory"><span class="nav-icon">▦</span> Memory Manager</a>
+            <a class="nav-link" href="#disk" data-view="disk"><span class="nav-icon">◉</span> Disk Scheduling</a>
+            <a class="nav-link" href="#deadlock" data-view="deadlock"><span class="nav-icon">⬡</span> Deadlock & Safety</a>
+        </nav>
+        <div class="sidebar-note">
+            <span class="status-pulse"></span>
+            <div><strong>Local monitor</strong><small>Connected to this machine</small></div>
         </div>
-        <div class="card">
-            <h2>Busiest processes</h2>
-            <div class="table-wrap"><table>
-                <thead><tr><th>Name</th><th>PID</th><th>CPU</th><th>Memory</th></tr></thead>
-                <tbody id="processTable"></tbody>
-            </table></div>
-        </div>
-    </section>
+        <p class="sidebar-footer">Simulate · Monitor · Optimize</p>
+    </aside>
 
-    <section class="page" id="page-cpu" hidden>
-        <h1>CPU Scheduling</h1>
-        <p class="intro">Many processes want the CPU, but only one can run at a time. The algorithm decides who goes next.</p>
-        <div class="tabs" id="cpuTabs" role="group" aria-label="Algorithm"></div>
-        <div class="card guide" id="cpuGuide"></div>
-        <div class="card">
-            <h2>1. Your processes</h2>
-            <div class="table-wrap"><table class="inputs">
-                <thead><tr><th>Name</th><th>Arrival time</th><th>Burst time</th><th>Priority</th><th></th></tr></thead>
-                <tbody id="jobTable"></tbody>
-            </table></div>
-            <div class="actions">
-                <button type="button" id="addJob">+ Add process</button>
-                <button type="button" id="resetJobs">Reset</button>
-                <label id="quantumField">Time quantum <input id="quantum" type="number" min="1" max="50" value="2"></label>
+    <main id="dashboard" class="main-content">
+        <header class="topbar">
+            <div class="breadcrumb">OS WORKSPACE <span>/</span> <b id="breadcrumbCurrent">DASHBOARD</b></div>
+            <div class="topbar-right">
+                <span id="lastUpdated" class="last-updated">Waiting for first reading</span>
+                <span id="systemStatus" class="system-status"><i></i> Connecting</span>
             </div>
-            <p class="hint"><b>Burst time</b> is how long the process needs the CPU. For priority, 1 is the most important.</p>
-        </div>
-        <div id="cpuResult" aria-live="polite"></div>
-    </section>
+        </header>
 
-    <section class="page" id="page-memory" hidden>
-        <h1>Page Replacement</h1>
-        <p class="intro">Memory has only a few frames. When it is full, the algorithm decides which page to remove.</p>
-        <div class="tabs" id="memoryTabs" role="group" aria-label="Algorithm"></div>
-        <div class="card guide" id="memoryGuide"></div>
-        <div class="card fields">
-            <label>Pages needed, in order <input id="pages" value="7, 0, 1, 2, 0, 3, 0, 4, 2, 3, 0, 3, 2"></label>
-            <label class="small">Frames <input id="frames" type="number" min="1" max="8" value="3"></label>
-        </div>
-        <div id="memoryResult" aria-live="polite"></div>
-    </section>
-
-    <section class="page" id="page-disk" hidden>
-        <h1>Disk Scheduling</h1>
-        <p class="intro">The disk head must move to each request. Less movement means a faster disk.</p>
-        <div class="tabs" id="diskTabs" role="group" aria-label="Algorithm"></div>
-        <div class="card guide" id="diskGuide"></div>
-        <div class="card fields">
-            <label>Requested cylinders <input id="requests" value="98, 183, 37, 122, 14, 124, 65, 67"></label>
-            <label class="small">Head starts at <input id="head" type="number" min="0" max="9999" value="53"></label>
-            <label class="small">Last cylinder <input id="lastCylinder" type="number" min="1" max="9999" value="199"></label>
-        </div>
-        <div id="diskResult" aria-live="polite"></div>
-    </section>
-
-    <section class="page" id="page-deadlock" hidden>
-        <h1>Deadlock: Banker’s Algorithm</h1>
-        <p class="intro">Can every process finish without getting stuck? If there is an order that works, the system is safe.</p>
-        <div class="card">
-            <h2>Resources</h2>
-            <div class="table-wrap"><table class="inputs">
-                <thead><tr><th>Process</th><th>Has now</th><th>May need in total</th></tr></thead>
-                <tbody id="bankerTable"></tbody>
-            </table></div>
-            <div class="actions">
-                <label>Free resources <input id="available" value="3 3 2"></label>
-                <button type="button" id="resetBanker">Reset</button>
+        <section class="page-heading" data-view-page="dashboard">
+            <div>
+                <p class="eyebrow">LIVE SYSTEM MONITOR</p>
+                <h1>OS <span>Simulator</span></h1>
+                <p class="intro">Monitor your system · Learn the main OS algorithms</p>
             </div>
-            <p class="hint">Each number is one type of resource. “3 3 2” means 3 of A, 3 of B and 2 of C.</p>
+            <button id="refreshButton" class="button button-secondary" type="button">
+                <span aria-hidden="true">↻</span> Refresh data
+            </button>
+        </section>
+        <section class="metrics" aria-label="System summary" data-view-page="dashboard">
+            <article class="metric-card metric-cpu">
+                <div class="metric-top"><span class="metric-label">CPU utilization</span><span class="metric-icon">⌁</span></div>
+                <div class="metric-value"><strong id="cpu">--</strong><span>%</span></div>
+                <svg class="metric-spark spark-cpu" viewBox="0 0 180 30" preserveAspectRatio="none" aria-hidden="true"><path id="cpuSpark"></path></svg>
+                <div class="meter"><span id="cpuBar"></span></div>
+                <p id="cpuDetail" class="metric-caption">Live processor load</p>
+            </article>
+            <article class="metric-card metric-memory">
+                <div class="metric-top"><span class="metric-label">Memory usage</span><span class="metric-icon">▦</span></div>
+                <div class="metric-value"><strong id="memory">--</strong><span>%</span></div>
+                <svg class="metric-spark spark-memory" viewBox="0 0 180 30" preserveAspectRatio="none" aria-hidden="true"><path id="memorySpark"></path></svg>
+                <div class="meter"><span id="memoryBar"></span></div>
+                <p id="memoryDetail" class="metric-caption">Waiting for memory data</p>
+            </article>
+            <article class="metric-card metric-process">
+                <div class="metric-top"><span class="metric-label">Active processes</span><span class="metric-icon">▤</span></div>
+                <div class="metric-value"><strong id="processCount">--</strong></div>
+                <svg class="metric-spark spark-process" viewBox="0 0 180 30" preserveAspectRatio="none" aria-hidden="true"><path id="processSpark"></path></svg>
+                <div class="metric-inline"><span class="live-dot"></span> Running on this system</div>
+                <p class="metric-caption">Process count from the OS</p>
+            </article>
+            <article class="metric-card metric-uptime">
+                <div class="metric-top"><span class="metric-label">System uptime</span><span class="metric-icon">◷</span></div>
+                <div class="metric-value"><strong id="uptime">--</strong></div>
+                <div class="metric-inline">Since the last system boot</div>
+                <p class="metric-caption">Updated with each reading</p>
+            </article>
+        </section>
+
+        <section class="quick-actions" data-view-page="dashboard" aria-labelledby="quickActionsTitle">
+            <div class="quick-actions-heading"><div><p class="eyebrow">QUICK START</p><h2 id="quickActionsTitle">What would you like to explore?</h2></div><span>Choose a lab to begin</span></div>
+            <div class="quick-action-grid">
+                <button class="quick-action" type="button" data-view="cpu"><span class="quick-action-icon cpu-action-icon">⌁</span><span><strong>CPU scheduling</strong><small>Learn 5 scheduling policies</small></span><b aria-hidden="true">↗</b></button>
+                <button class="quick-action" type="button" data-view="memory"><span class="quick-action-icon memory-action-icon">▦</span><span><strong>Memory lab</strong><small>Explore page replacement</small></span><b aria-hidden="true">↗</b></button>
+                <button class="quick-action" type="button" data-view="disk"><span class="quick-action-icon disk-action-icon">◉</span><span><strong>Disk scheduling</strong><small>Visualize seek strategies</small></span><b aria-hidden="true">↗</b></button>
+                <button class="quick-action" type="button" data-view="deadlock"><span class="quick-action-icon process-action-icon">⬡</span><span><strong>Deadlock &amp; safety</strong><small>Find a safe order</small></span><b aria-hidden="true">↗</b></button>
+            </div>
+        </section>
+
+        <div class="overview-grid" data-view-page="dashboard">
+        <section class="panel chart-panel">
+            <div class="section-heading">
+                <div><p class="eyebrow">LIVE TELEMETRY</p><h2 id="chartTitle">CPU utilization</h2></div>
+                <div class="chart-controls" role="group" aria-label="Choose resource graph">
+                    <button class="chart-tab active" type="button" data-chart="cpu" aria-pressed="true">CPU</button>
+                    <button class="chart-tab" type="button" data-chart="memory" aria-pressed="false">Memory</button>
+                    <button class="chart-tab" type="button" data-chart="processes" aria-pressed="false">Processes</button>
+                </div>
+            </div>
+            <div class="chart-wrap">
+                <canvas id="resourceChart" aria-label="Live CPU utilization over the last minute" role="img"></canvas>
+                <div id="chartEmpty" class="chart-empty">Collecting resource readings…</div>
+            </div>
+            <div id="chartLegend" class="chart-legend live-chart-legend" aria-label="Graph legend"></div>
+            <div class="chart-footer"><span id="chartCurrent">Waiting for readings</span><span id="resourceHealth" class="health-indicator"><i></i> Resources healthy</span><span>Rolling 60 seconds · updates live</span></div>
+        </section>
+
+        <section class="panel process-panel">
+            <div class="section-heading process-heading">
+                <div><p class="eyebrow">PROCESS MANAGER</p><h2>Live processes</h2><p class="section-description">Per process CPU and memory usage, refreshed from the operating system.</p></div>
+                <div class="process-tools">
+                    <label class="search-box"><span aria-hidden="true">⌕</span><input id="processSearch" type="search" placeholder="Find a process" aria-label="Find a process"></label>
+                    <label class="select-label" for="processSort">Sort
+                        <select id="processSort" aria-label="Sort processes">
+                            <option value="cpu">CPU</option><option value="memory">Memory</option><option value="name">Name</option><option value="pid">PID</option>
+                        </select>
+                    </label>
+                </div>
+            </div>
+            <div class="table-wrap">
+                <table>
+                    <thead><tr><th scope="col">PROCESS</th><th scope="col">PID</th><th scope="col">CPU</th><th scope="col">MEMORY</th><th scope="col">STATUS</th></tr></thead>
+                    <tbody id="processTable"><tr><td colspan="5" class="table-message">Loading processes…</td></tr></tbody>
+                </table>
+            </div>
+            <div class="table-footer"><span id="processSummary">Refreshing automatically</span><div class="live-controls"><button id="pauseMonitor" class="text-button" type="button">Pause live updates</button></div></div>
+        </section>
         </div>
-        <div id="deadlockResult" aria-live="polite"></div>
-    </section>
-</main>
+
+        <section class="module-page" data-view-page="cpu" hidden>
+            <div class="module-heading"><p class="eyebrow">PROCESSOR</p><h1>CPU Scheduling</h1><p>See how each algorithm decides which process runs next, step by step.</p></div>
+        <section class="panel scheduler-panel">
+            <div class="section-heading">
+                <div><p class="eyebrow">INTERACTIVE WORKBENCH</p><h2>Scheduling simulator</h2><p class="section-description">Pick a policy to see how it schedules your workload, why it made each decision, and how the metrics are calculated.</p></div>
+                <span class="lab-badge" id="workloadBadge">4 PROCESSES</span>
+            </div>
+            <details class="workload-editor" open>
+                <summary>
+                    <span><strong>Workload designer</strong><small>Set arrival, CPU burst, and priority for each process.</small></span>
+                    <span class="editor-hint">MAX 12 PROCESSES <i></i></span>
+                </summary>
+                <div class="workload-toolbar">
+                    <span id="workloadStatus" class="workload-status" aria-live="polite">Sample workload ready</span>
+                    <div class="workload-actions">
+                        <button id="restoreWorkload" class="button button-secondary" type="button">Load sample</button>
+                        <button id="addProcess" class="button button-secondary" type="button"><span aria-hidden="true">+</span> Add process</button>
+                    </div>
+                </div>
+                <div class="table-wrap workload-table-wrap">
+                    <table class="workload-table">
+                        <thead><tr><th scope="col">PROCESS NAME</th><th scope="col">ARRIVAL</th><th scope="col">CPU BURST</th><th scope="col">PRIORITY</th><th scope="col"><span class="sr-only">Remove process</span></th></tr></thead>
+                        <tbody id="workloadTable"></tbody>
+                    </table>
+                </div>
+                <p class="workload-help">Burst is how long a process needs the CPU. For priority, 1 is the most important. Results update as you type.</p>
+            </details>
+            <div class="algorithm-tab-header"><div><p class="eyebrow">SCHEDULING POLICIES</p><span>Select a tab to run that policy on your workload.</span></div><span class="algorithm-count">5 algorithms</span></div>
+            <div id="algorithmTabs" class="algorithm-tabs" role="tablist" aria-label="CPU scheduling algorithms" aria-orientation="horizontal">
+                <button id="algorithm-tab-fcfs" class="algorithm-tab active" type="button" role="tab" aria-selected="true" aria-controls="simulationResult" tabindex="0" data-algorithm="FCFS">FCFS</button>
+                <button id="algorithm-tab-sjf" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="SJF">SJF</button>
+                <button id="algorithm-tab-srtf" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="SRTF">SRTF</button>
+                <button id="algorithm-tab-priority" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="Priority">Priority</button>
+                <button id="algorithm-tab-round-robin" class="algorithm-tab" type="button" role="tab" aria-selected="false" aria-controls="simulationResult" tabindex="-1" data-algorithm="Round Robin">Round Robin</button>
+            </div>
+            <div class="controls">
+                <label for="quantum" id="quantumField">Time quantum <small>one turn on the CPU</small>
+                    <span class="input-with-suffix"><input id="quantum" type="number" min="1" max="50" step="1" value="2"><span>units</span></span>
+                </label>
+                <div class="control-actions">
+                    <button id="runSimulation" class="button button-primary" type="button">Run again <span aria-hidden="true">↻</span></button>
+                    <button id="compareSimulation" class="button button-secondary" type="button">Compare all algorithms</button>
+                </div>
+            </div>
+            <details id="algorithmGuide" class="algorithm-learn" open>
+                <summary>
+                    <span id="algorithmMode" class="algorithm-mode">NON-PREEMPTIVE</span>
+                    <span class="learn-title"><strong id="guideTitle">How FCFS works</strong><small id="guideSummary"></small></span>
+                    <span class="learn-toggle" aria-hidden="true"></span>
+                </summary>
+                <div class="learn-grid">
+                    <div class="learn-block learn-steps"><h4>How the scheduler decides</h4><ol id="guideSteps"></ol></div>
+                    <div class="learn-block"><h4>Selection rule</h4><p id="guideFormula" class="learn-formula"></p><h4>Example</h4><p id="guideExample"></p></div>
+                    <div class="learn-block learn-pros"><h4>Advantages</h4><ul id="guidePros"></ul></div>
+                    <div class="learn-block learn-cons"><h4>Drawbacks</h4><ul id="guideCons"></ul></div>
+                </div>
+            </details>
+            <div id="simulationResult" class="simulation-result" role="tabpanel" aria-labelledby="algorithm-tab-fcfs" tabindex="0" aria-live="polite">
+                <div class="empty-state"><span class="empty-icon">⌁</span><strong>Preparing the schedule…</strong><span>Results and a step-by-step walkthrough appear here.</span></div>
+            </div>
+        </section>
+        </section>
+
+        <section class="module-page" id="memory-manager" data-view-page="memory" hidden>
+            <div class="module-heading"><p class="eyebrow">VIRTUAL MEMORY</p><h1>Memory Manager</h1><p>Compare page replacement policies and inspect every frame after each reference.</p></div>
+            <section class="panel module-panel">
+                <div class="module-form-grid">
+                    <label class="module-field module-wide">Page reference string
+                        <input id="pageReferences" value="7, 0, 1, 2, 0, 3, 0, 4, 2, 3, 0, 3, 2" autocomplete="off">
+                    </label>
+                    <label class="module-field">Frames
+                        <input id="memoryFrames" type="number" min="1" max="8" value="3">
+                    </label>
+                    <label class="module-field">Replacement policy
+                        <select id="memoryAlgorithm"><option>FIFO</option><option>LRU</option><option>Optimal</option></select>
+                    </label>
+                    <div class="module-actions"><button id="runMemory" class="button button-primary" type="button">Run memory simulation</button><button id="compareMemory" class="button button-secondary" type="button">Compare policies</button></div>
+                </div>
+                <p id="memoryGuide" class="workload-help"></p>
+                <div id="memoryResult" class="module-result" aria-live="polite"><p class="table-message">Choose a policy and simulate a page-reference string.</p></div>
+            </section>
+        </section>
+
+        <section class="module-page" id="disk-manager" data-view-page="disk" hidden>
+            <div class="module-heading"><p class="eyebrow">STORAGE I/O</p><h1>Disk Scheduling</h1><p>Compare head movement and total seek distance across disk request strategies.</p></div>
+            <section class="panel module-panel">
+                <div class="module-form-grid disk-form-grid">
+                    <label class="module-field module-wide">Cylinder requests
+                        <input id="diskRequests" value="98, 183, 37, 122, 14, 124, 65, 67" autocomplete="off">
+                    </label>
+                    <label class="module-field">Initial head<input id="diskHead" type="number" min="0" max="100000" value="53"></label>
+                    <label class="module-field">Last cylinder<input id="maxCylinder" type="number" min="1" max="100000" value="199"></label>
+                    <label class="module-field">Algorithm<select id="diskAlgorithm"><option>FCFS</option><option>SSTF</option><option>SCAN</option><option>C-SCAN</option></select></label>
+                    <div class="module-actions"><button id="runDisk" class="button button-primary" type="button">Run disk simulation</button><button id="compareDisk" class="button button-secondary" type="button">Compare algorithms</button></div>
+                </div>
+                <p id="diskGuide" class="workload-help"></p>
+                <div id="diskResult" class="module-result" aria-live="polite"><p class="table-message">Enter requests and run a disk scheduling algorithm.</p></div>
+            </section>
+        </section>
+
+        <section class="module-page" id="deadlock-manager" data-view-page="deadlock" hidden>
+            <div class="module-heading"><p class="eyebrow">DEADLOCK AVOIDANCE</p><h1>Banker’s Safety Check</h1><p>Check whether the current allocation has a safe execution sequence.</p></div>
+            <section class="panel module-panel">
+                <div class="banker-fields">
+                    <label class="module-field">Allocation matrix<textarea id="bankerAllocation" rows="5" spellcheck="false">0 1 0
+2 0 0
+3 0 2
+2 1 1
+0 0 2</textarea></label>
+                    <label class="module-field">Maximum demand<textarea id="bankerMaximum" rows="5" spellcheck="false">7 5 3
+3 2 2
+9 0 2
+2 2 2
+4 3 3</textarea></label>
+                    <label class="module-field">Available resources<textarea id="bankerAvailable" rows="2" spellcheck="false">3 3 2</textarea></label>
+                </div>
+                <p class="workload-help banker-help">Write one process per line (P0, P1, P2 …) and one number per resource type.</p>
+                <button id="runBanker" class="button button-primary" type="button">Check safe state</button>
+                <div id="bankerResult" class="module-result" aria-live="polite"><p class="table-message">Run the safety check to find a safe sequence.</p></div>
+            </section>
+        </section>
+
+        <footer><span class="footer-brand">OS</span> Resource Simulator <span>·</span> Monitor · Simulate · Learn</footer>
+    </main>
+</div>
 <script src="{{ url_for('static', filename='js/app.js') }}"></script>
 </body>
 </html>

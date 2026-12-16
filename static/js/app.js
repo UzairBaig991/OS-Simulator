@@ -1,329 +1,745 @@
 // ---------- Helpers ----------
 const $ = id => document.getElementById(id);
-const COLORS = ["#7ddfc0", "#8fb4ff", "#d0a6ff", "#ffc27c", "#ff9eb1", "#7fd8ec", "#c8e27a", "#f5a3e6"];
 
-function escapeHTML(value) {
-    return String(value).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-}
-
-async function getJSON(url, body) {
-    const options = body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+async function fetchJSON(url, options) {
     const response = await fetch(url, options);
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "Something went wrong.");
+    if (!response.ok) {
+        throw new Error(data.error || `Request failed (${response.status})`);
+    }
     return data;
 }
 
+function escapeHTML(value) {
+    return String(value).replace(/[&<>"']/g, ch => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;",
+        '"': "&quot;", "'": "&#39;"
+    })[ch]);
+}
+
+function formatUptime(seconds) {
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const days = Math.floor(hours / 24);
+    const remainingHours = hours % 24;
+    return days ? `${days}d ${remainingHours}h` : `${hours}h ${minutes}m`;
+}
+
+function formatNumber(value) {
+    const number = Number(value);
+    return Number.isFinite(number) ? number.toFixed(2) : "—";
+}
+
+function postJSON(url, data) {
+    return fetchJSON(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+}
+
+function plural(count, word) {
+    return `${count} ${word}${count === 1 ? "" : word.endsWith("s") ? "es" : "s"}`;
+}
+
 // An empty box becomes null, so the server can ask for a number.
-function readNumber(input) {
+function readNumber(id) {
+    const input = typeof id === "string" ? $(id) : id;
     return input.value.trim() === "" ? null : Number(input.value);
 }
 
 // "1, 2 3" -> [1, 2, 3]
-function readList(input) {
-    return input.value.split(/[\s,]+/).filter(Boolean).map(Number);
+function readList(text) {
+    return text.split(/[\s,]+/).filter(Boolean).map(Number);
 }
 
-// ---------- Algorithm explanations ----------
-const CPU_GUIDES = {
-    "FCFS": ["First Come, First Served", "The process that arrives first runs first, like a queue in a shop.", "Simple and fair.", "One long process makes everyone wait."],
-    "SJF": ["Shortest Job First", "When the CPU is free, the process with the shortest burst time runs next.", "Low waiting time.", "Long processes may wait a long time."],
-    "SRTF": ["Shortest Remaining Time First", "Like SJF, but a new process can interrupt the running one if it needs less time.", "Lowest average waiting time.", "Long processes keep getting interrupted."],
-    "Priority": ["Priority Scheduling", "When the CPU is free, the most important process runs next. Priority 1 is the most important.", "Important work goes first.", "Unimportant processes may wait a long time."],
-    "Round Robin": ["Round Robin", "Every process gets a short turn (the time quantum), then goes to the back of the queue.", "Everyone gets a turn quickly.", "Switching too often wastes time."]
-};
-const MEMORY_GUIDES = {
-    "FIFO": ["First In, First Out", "Remove the page that has been in memory the longest.", "Very simple.", "May remove a page that is still needed."],
-    "LRU": ["Least Recently Used", "Remove the page that has not been used for the longest time.", "Works well in practice.", "Must remember when each page was used."],
-    "Optimal": ["Optimal", "Remove the page that will not be needed for the longest time.", "Fewest page faults possible.", "Needs to know the future, so it is only used for comparison."]
-};
-const DISK_GUIDES = {
-    "FCFS": ["First Come, First Served", "Visit the requests in the order they came.", "Simple and fair.", "The head moves back and forth a lot."],
-    "SSTF": ["Shortest Seek Time First", "Always go to the closest request.", "Little movement.", "Far requests may wait a long time."],
-    "SCAN": ["SCAN (elevator)", "Move up to the end, then turn around and serve the rest on the way down.", "No request waits forever.", "May travel to the end for nothing."],
-    "C-SCAN": ["Circular SCAN", "Move up to the end, jump back to 0, then move up again.", "Waiting time is more even.", "The jump back adds movement."]
-};
-
-// ---------- One set-up shared by the CPU, Memory and Disk pages ----------
-function createSimulator({ page, guides, url, readInput, render, scoreName, score }) {
-    const names = Object.keys(guides);
-    const tabs = $(`${page}Tabs`);
-    const result = $(`${page}Result`);
-    let selected = names[0];
-    let latest = 0;
-    let timer;
-
-    function showGuide() {
-        const [title, how, good, bad] = guides[selected];
-        tabs.innerHTML = names.map(name => `<button type="button" aria-pressed="${name === selected}" data-name="${name}">${name}</button>`).join("");
-        $(`${page}Guide`).innerHTML = `<h2>${title}</h2><p>${how}</p><p class="good">${good}</p><p class="bad">${bad}</p>`;
-    }
-
-    async function run() {
-        const request = ++latest;
-        try {
-            const input = readInput();
-            const all = await Promise.all(names.map(algorithm => getJSON(url, { ...input, algorithm })));
-            if (request !== latest) return; // a newer run has started
-            const best = Math.min(...all.map(score));
-            const most = Math.max(...all.map(score)) || 1;
-            const rows = all.map(data => `<div class="compare-row${data.algorithm === selected ? " selected" : ""}">
-                <span>${data.algorithm}</span><span class="meter"><i style="width:${score(data) / most * 100}%"></i></span>
-                <b>${score(data)}${score(data) === best ? " ★" : ""}</b></div>`).join("");
-            result.innerHTML = `${render(all[names.indexOf(selected)], input)}
-                <div class="card"><h2>Compare: ${scoreName}</h2>${rows}<p class="hint">★ = best for this example. Lower is better.</p></div>`;
-            result.dispatchEvent(new Event("rendered"));
-        } catch (error) {
-            if (request === latest) result.innerHTML = `<p class="card error">${escapeHTML(error.message)}</p>`;
-        }
-    }
-
-    tabs.addEventListener("click", event => {
-        const name = event.target.dataset.name;
-        if (!name) return;
-        selected = name;
-        showGuide();
-        tabs.querySelector('[aria-pressed="true"]').focus();
-        if (page === "cpu") $("quantumField").hidden = name !== "Round Robin";
-        run();
-    });
-    $(`page-${page}`).addEventListener("input", () => {
-        clearTimeout(timer);
-        timer = setTimeout(run, 300);
-    });
-    showGuide();
-    run();
-    return run;
-}
-
-// ---------- CPU scheduling ----------
-const SAMPLE_JOBS = [["P1", 0, 8, 3], ["P2", 1, 4, 1], ["P3", 2, 9, 4], ["P4", 3, 5, 2]];
-let cpuData = null;
-let stepIndex = 0;
-let playTimer = null;
-
-function jobRow([name, arrival, burst, priority]) {
-    return `<tr><td><input aria-label="Name" maxlength="12" value="${escapeHTML(name)}"></td>
-        <td><input aria-label="Arrival time" type="number" min="0" max="100" value="${arrival}"></td>
-        <td><input aria-label="Burst time" type="number" min="1" max="50" value="${burst}"></td>
-        <td><input aria-label="Priority" type="number" min="1" max="10" value="${priority}"></td>
-        <td><button type="button" class="remove" aria-label="Remove process">×</button></td></tr>`;
-}
-
-function updateJobButtons() {
-    const count = $("jobTable").rows.length;
-    $("addJob").disabled = count >= 8;
-    document.querySelectorAll(".remove").forEach(button => { button.disabled = count === 1; });
-}
-
-function resetJobs() {
-    $("jobTable").innerHTML = SAMPLE_JOBS.map(jobRow).join("");
-    $("quantum").value = 2;
-    updateJobButtons();
-}
-
-function readJobs() {
-    const jobs = [...$("jobTable").rows].map(row => {
-        const [name, arrival, burst, priority] = row.querySelectorAll("input");
-        return { name: name.value, arrival: readNumber(arrival), burst: readNumber(burst), priority: readNumber(priority) };
-    });
-    return { jobs, quantum: $("quantumField").hidden ? 2 : readNumber($("quantum")) };
-}
-
-function jobColor(name) {
-    return COLORS[cpuData.results.findIndex(job => job.name === name)];
-}
-
-function renderCPU(data) {
-    stopPlaying();
-    cpuData = data;
-    stepIndex = 0;
-    const blocks = data.steps.map((step, index) => `<button type="button" data-step="${index}" title="Time ${step.start} to ${step.end}"
-        style="flex-grow:${step.end - step.start};background:${step.process ? jobColor(step.process) : "#33415c"}">${escapeHTML(step.process || "Idle")}<small>${step.start}–${step.end}</small></button>`).join("");
-    const rows = data.results.map(job => `<tr><td><i class="dot" style="background:${jobColor(job.name)}"></i>${escapeHTML(job.name)}</td>
-        <td>${job.completion}</td><td>${job.completion} − ${job.arrival} = <b>${job.turnaround}</b></td>
-        <td>${job.turnaround} − ${job.burst} = <b>${job.waiting}</b></td></tr>`).join("");
-    return `<div class="card">
-            <h2>2. What happens, step by step</h2>
-            <div class="gantt" id="gantt">${blocks}</div>
-            <div class="step" id="stepText"></div>
-            <div class="actions">
-                <button type="button" id="prevStep">‹ Back</button>
-                <button type="button" id="playSteps" class="primary">▶ Play</button>
-                <button type="button" id="nextStep">Next ›</button>
-            </div>
-        </div>
-        <div class="card">
-            <h2>3. Results</h2>
-            <div class="table-wrap"><table>
-                <thead><tr><th>Process</th><th>Finished at</th><th>Turnaround (finished − arrival)</th><th>Waiting (turnaround − burst)</th></tr></thead>
-                <tbody>${rows}</tbody>
-                <tfoot><tr><td>Average</td><td></td><td>${data.average_turnaround}</td><td>${data.average_waiting}</td></tr></tfoot>
-            </table></div>
-        </div>`;
-}
-
-function showStep(index) {
-    stepIndex = Math.max(0, Math.min(cpuData.steps.length - 1, index));
-    const step = cpuData.steps[stepIndex];
-    const last = stepIndex === cpuData.steps.length - 1;
-    [...$("gantt").children].forEach((block, i) => {
-        block.classList.toggle("current", i === stepIndex);
-        block.classList.toggle("later", i > stepIndex);
-    });
-    const ready = step.ready.map(job => `<span class="chip${job.name === step.process ? " chosen" : ""}">${escapeHTML(job.name)} <small>${escapeHTML(job.note)}</small></span>`).join("");
-    $("stepText").innerHTML = `<p class="hint">Step ${stepIndex + 1} of ${cpuData.steps.length} · time ${step.start} to ${step.end}</p>
-        <h3>${step.process ? `${escapeHTML(step.process)} runs` : "The CPU is idle"}</h3>
-        ${ready ? `<p>Waiting for the CPU: ${ready}</p>` : ""}
-        <p><b>Why?</b> ${escapeHTML(step.why)}</p>
-        ${step.then ? `<p><b>Then:</b> ${escapeHTML(step.then)}</p>` : ""}`;
-    $("prevStep").disabled = stepIndex === 0;
-    $("nextStep").disabled = last;
-    if (last) stopPlaying();
-}
-
-function stopPlaying() {
-    clearInterval(playTimer);
-    playTimer = null;
-    if ($("playSteps")) $("playSteps").textContent = "▶ Play";
-}
-
-function togglePlaying() {
-    if (playTimer) return stopPlaying();
-    if (stepIndex === cpuData.steps.length - 1) showStep(0);
-    if (cpuData.steps.length === 1) return;
-    $("playSteps").textContent = "❚❚ Pause";
-    playTimer = setInterval(() => showStep(stepIndex + 1), 1800);
-}
-
-// ---------- Memory ----------
-function renderMemory(data, input) {
-    const frames = Array.from({ length: input.frames }, (_, frame) => `<tr><th>Frame ${frame + 1}</th>${data.steps.map(step =>
-        `<td class="${step.fault && step.frames[frame] === step.page ? "loaded" : ""}">${step.frames[frame] ?? ""}</td>`).join("")}</tr>`).join("");
-    return `<div class="card"><h2>What happens</h2>
-        <p><b>${data.faults} page faults</b> (the page was not in memory) and <b>${data.hits} hits</b> (it was already there).</p>
-        <div class="table-wrap"><table class="grid">
-            <thead><tr><th>Page</th>${data.steps.map(step => `<th>${step.page}</th>`).join("")}</tr></thead>
-            <tbody>${frames}<tr><th>Result</th>${data.steps.map(step => `<td class="${step.fault ? "bad" : "good"}">${step.fault ? "Fault" : "Hit"}</td>`).join("")}</tr></tbody>
-        </table></div><p class="hint">Highlighted = the page that was just loaded.</p></div>`;
-}
-
-// ---------- Disk ----------
-function renderDisk(data, input) {
-    const gap = 30;
-    const height = (data.path.length - 1) * gap + 50;
-    const x = cylinder => 30 + cylinder / input.last_cylinder * 740;
-    const points = data.path.map((cylinder, i) => [x(cylinder), 30 + i * gap, cylinder]);
-    return `<div class="card"><h2>How the head moves</h2>
-        <p>Total movement: <b>${data.total_seek} cylinders</b></p>
-        <svg viewBox="0 0 800 ${height}" role="img" aria-label="Path of the disk head: ${data.path.join(", ")}">
-            <polyline points="${points.map(([px, py]) => `${px},${py}`).join(" ")}"></polyline>
-            ${points.map(([px, py, cylinder]) => `<circle cx="${px}" cy="${py}" r="5"></circle><text x="${px}" y="${py - 10}">${cylinder}</text>`).join("")}
-        </svg>
-        <p class="hint">Read from top to bottom: ${data.path.join(" → ")}</p></div>`;
-}
-
-// ---------- Deadlock ----------
-const SAMPLE_BANKER = [["0 1 0", "7 5 3"], ["2 0 0", "3 2 2"], ["3 0 2", "9 0 2"], ["2 1 1", "2 2 2"], ["0 0 2", "4 3 3"]];
-let bankerRequest = 0;
-
-function resetBanker() {
-    $("bankerTable").innerHTML = SAMPLE_BANKER.map(([has, max], i) => `<tr><td>P${i}</td>
-        <td><input aria-label="P${i} has now" value="${has}"></td><td><input aria-label="P${i} may need" value="${max}"></td></tr>`).join("");
-    $("available").value = "3 3 2";
-    runBanker();
-}
-
-async function runBanker() {
-    const request = ++bankerRequest;
-    const rows = [...$("bankerTable").rows].map(row => [...row.querySelectorAll("input")].map(readList));
-    try {
-        const data = await getJSON("/api/deadlock", {
-            allocation: rows.map(row => row[0]), maximum: rows.map(row => row[1]), available: readList($("available"))
-        });
-        if (request !== bankerRequest) return;
-        const steps = data.steps.map(step => `<li><b>${step.process}</b> still needs ${step.need.join(" ")} and ${step.before.join(" ")} is free, so it can finish.
-            It gives back what it has. Free now: <b>${step.after.join(" ")}</b></li>`).join("");
-        const stuck = data.stuck.map(name => `${name} (needs ${data.need[Number(name.slice(1))].join(" ")})`).join(", ");
-        $("deadlockResult").innerHTML = `<div class="card"><h2 class="${data.safe ? "good" : "bad"}">${data.safe ? "Safe" : "Not safe"}</h2>
-            <p>${data.safe ? `Everyone can finish in this order: <b>${data.steps.map(step => step.process).join(" → ")}</b>` : `Not enough is free for: <b>${stuck}</b>. A deadlock could happen.`}</p>
-            <ol>${steps}</ol></div>`;
-    } catch (error) {
-        if (request === bankerRequest) $("deadlockResult").innerHTML = `<p class="card error">${escapeHTML(error.message)}</p>`;
-    }
+function showError(id, error) {
+    $(id).innerHTML = `<p class="module-error">${escapeHTML(error.message)}</p>`;
 }
 
 // ---------- Dashboard ----------
+const CHARTS = {
+    cpu: { title: "CPU utilization", key: "cpu", unit: "%", color: "#289bff" },
+    memory: { title: "Memory usage", key: "memory", unit: "%", color: "#16d996" },
+    processes: { title: "Active processes", key: "processes", unit: "", color: "#ae70ff" }
+};
+const resourceHistory = [];
+let selectedChart = "cpu";
+let currentProcesses = [];
+let paused = false;
+
 async function loadSystem() {
-    if ($("page-dashboard").hidden || document.hidden) return;
     try {
-        const data = await getJSON("/api/system");
-        ["cpu", "memory", "disk"].forEach(name => {
-            $(`${name}Value`).textContent = `${Math.round(data[name])}%`;
-            $(`${name}Bar`).style.width = `${data[name]}%`;
-        });
-        $("memoryDetail").textContent = `${data.memory_used} of ${data.memory_total} GB`;
-        $("diskDetail").textContent = `${data.disk_used} of ${data.disk_total} GB`;
-        $("processCount").textContent = data.process_count;
-        $("uptime").textContent = `On for ${Math.floor(data.uptime / 3600)}h ${Math.floor(data.uptime % 3600 / 60)}m`;
-        $("systemInfo").textContent = `${data.os} · updates every 3 seconds`;
-        $("processTable").innerHTML = data.top_processes.map(process =>
-            `<tr><td>${escapeHTML(process.name)}</td><td>${process.pid}</td><td>${process.cpu}%</td><td>${process.memory}%</td></tr>`).join("");
-    } catch {
-        $("systemInfo").textContent = "Cannot reach the server. Trying again…";
+        const data = await fetchJSON("/api/system");
+        $("cpu").textContent = data.cpu.toFixed(1);
+        $("memory").textContent = data.memory.toFixed(1);
+        $("cpuBar").style.width = `${data.cpu}%`;
+        $("memoryBar").style.width = `${data.memory}%`;
+        $("memoryDetail").textContent = `${data.memory_used} GB used of ${data.memory_total} GB`;
+        $("processCount").textContent = data.processes.length;
+        $("uptime").textContent = formatUptime(data.uptime);
+        $("lastUpdated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
+        const high = [data.cpu >= 85 && "CPU", data.memory >= 90 && "memory"].filter(Boolean);
+        $("resourceHealth").classList.toggle("warning", high.length > 0);
+        $("resourceHealth").innerHTML = `<i></i> ${high.length ? `High ${high.join(" and ")} usage` : "Resources healthy"}`;
+        currentProcesses = data.processes;
+        resourceHistory.push({ time: Date.now(), cpu: data.cpu, memory: data.memory, processes: data.processes.length });
+        if (resourceHistory.length > 30) resourceHistory.shift();
+        renderProcesses();
+        drawMetricSparklines();
+        drawResourceChart();
+        setOnline(true);
+    } catch (error) {
+        console.error(error);
+        setOnline(false);
     }
 }
 
-// ---------- Pages ----------
-function showPage() {
-    const wanted = location.hash.slice(1);
-    const page = $(`page-${wanted}`) ? wanted : "dashboard";
-    document.querySelectorAll(".page").forEach(section => { section.hidden = section.id !== `page-${page}`; });
-    document.querySelectorAll("nav a").forEach(link => {
-        if (link.hash === `#${page}`) link.setAttribute("aria-current", "page");
-        else link.removeAttribute("aria-current");
-    });
-    if (page !== "cpu") stopPlaying();
-    window.scrollTo(0, 0);
-    loadSystem();
+function setOnline(online) {
+    $("systemStatus").classList.toggle("offline", !online);
+    $("systemStatus").innerHTML = `<i></i> ${online ? "System online" : "Connection lost"}`;
 }
 
-// ---------- Start ----------
-$("quantumField").hidden = true;
-resetJobs();
-$("cpuResult").addEventListener("rendered", () => showStep(0));
-const runCPU = createSimulator({ page: "cpu", guides: CPU_GUIDES, url: "/api/cpu", readInput: readJobs, render: renderCPU, scoreName: "average waiting time", score: data => data.average_waiting });
-createSimulator({ page: "memory", guides: MEMORY_GUIDES, url: "/api/memory", readInput: () => ({ pages: readList($("pages")), frames: readNumber($("frames")) }), render: renderMemory, scoreName: "page faults", score: data => data.faults });
-createSimulator({ page: "disk", guides: DISK_GUIDES, url: "/api/disk", readInput: () => ({ requests: readList($("requests")), head: readNumber($("head")), last_cylinder: readNumber($("lastCylinder")) }), render: renderDisk, scoreName: "total head movement", score: data => data.total_seek });
-resetBanker();
+function drawMetricSparklines() {
+    const sparks = [["cpuSpark", "cpu"], ["memorySpark", "memory"], ["processSpark", "processes"]];
+    sparks.forEach(([id, key]) => {
+        const path = $(id);
+        if (!path || !resourceHistory.length) return;
+        const values = resourceHistory.map(point => point[key]);
+        const min = Math.min(...values), max = Math.max(...values), range = max - min || 1;
+        const coords = values.map((value, index) => ({
+            x: values.length === 1 ? 90 : index / (values.length - 1) * 180,
+            y: 26 - (value - min) / range * 20
+        }));
+        path.setAttribute("d", coords.map((point, index) => `${index ? "L" : "M"}${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(" "));
+    });
+}
 
-$("addJob").addEventListener("click", () => {
-    const used = [...$("jobTable").rows].map(row => row.querySelector("input").value.trim().toLowerCase());
-    let number = 1;
-    while (used.includes(`p${number}`)) number += 1;
-    $("jobTable").insertAdjacentHTML("beforeend", jobRow([`P${number}`, 0, 5, 5]));
-    updateJobButtons();
+function drawResourceChart() {
+    const canvas = $("resourceChart");
+    const context = canvas.getContext("2d");
+    if (!context) return;
+
+    const bounds = canvas.getBoundingClientRect();
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.round(bounds.width * ratio);
+    canvas.height = Math.round(bounds.height * ratio);
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+
+    const width = bounds.width;
+    const height = bounds.height;
+    if (!width || !height) return;
+    const left = 48;
+    const right = width - 10;
+    const top = 16;
+    const bottom = height - 26;
+    context.clearRect(0, 0, width, height);
+    $("chartEmpty").classList.toggle("hidden", resourceHistory.length > 0);
+    const { title, key, color, unit } = CHARTS[selectedChart];
+    const values = resourceHistory.map(point => point[key]);
+    const axisMax = unit ? 100 : Math.max(1, Math.ceil(Math.max(0, ...values) * 1.15));
+    $("chartTitle").textContent = title;
+    canvas.setAttribute("aria-label", `Live ${title.toLowerCase()} over the last minute`);
+    $("chartCurrent").textContent = values.length ? `${title}: ${values[values.length - 1].toFixed(unit ? 1 : 0)}${unit}` : "Waiting for readings";
+    $("chartLegend").innerHTML = `<span><i style="background:${color}"></i>${title}</span>`;
+
+    context.font = "10px DM Sans, Segoe UI, sans-serif";
+    context.textAlign = "right";
+    context.textBaseline = "middle";
+    const divisions = 4;
+    for (let index = 0; index <= divisions; index += 1) {
+        const value = axisMax * (1 - index / divisions);
+        const y = top + (index / divisions) * (bottom - top);
+        context.beginPath();
+        context.strokeStyle = "#303a65";
+        context.lineWidth = 1;
+        context.moveTo(left, y);
+        context.lineTo(right, y);
+        context.stroke();
+        context.fillStyle = "#9aa6cf";
+        const label = `${Math.round(value)}${unit}`;
+        context.fillText(label, left - 9, y);
+    }
+
+    if (!resourceHistory.length) return;
+    const points = values.map((value, index) => ({
+        x: values.length === 1 ? (left + right) / 2 : left + index / (values.length - 1) * (right - left),
+        y: bottom - Math.min(axisMax, value) / axisMax * (bottom - top)
+    }));
+    const gradient = context.createLinearGradient(0, top, 0, bottom);
+    gradient.addColorStop(0, `${color}66`);
+    gradient.addColorStop(1, `${color}03`);
+    context.beginPath();
+    context.moveTo(points[0].x, bottom);
+    points.forEach(point => context.lineTo(point.x, point.y));
+    context.lineTo(points[points.length - 1].x, bottom);
+    context.fillStyle = gradient;
+    context.fill();
+    context.beginPath();
+    points.forEach(point => context.lineTo(point.x, point.y));
+    context.strokeStyle = color;
+    context.lineWidth = 2.5;
+    context.lineJoin = "round";
+    context.stroke();
+
+    context.textAlign = "center";
+    context.textBaseline = "top";
+    context.fillStyle = "#8592b7";
+    const ticks = Math.min(6, resourceHistory.length);
+    for (let index = 0; index < ticks; index += 1) {
+        const pointIndex = ticks === 1 ? resourceHistory.length - 1 : Math.round(index / (ticks - 1) * (resourceHistory.length - 1));
+        const point = resourceHistory[pointIndex];
+        const x = points[pointIndex].x;
+        context.beginPath(); context.moveTo(x, top); context.lineTo(x, bottom); context.strokeStyle = "#ffffff0b"; context.stroke();
+        context.fillText(new Date(point.time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }), x, bottom + 7);
+    }
+}
+
+function renderProcesses() {
+    const query = $("processSearch").value.trim().toLocaleLowerCase();
+    const sort = $("processSort").value;
+    const processes = currentProcesses
+        .filter(process => process.name.toLocaleLowerCase().includes(query))
+        .sort((a, b) => {
+            if (sort === "name") return a.name.localeCompare(b.name);
+            if (sort === "pid") return a.pid - b.pid;
+            return b[sort] - a[sort];
+        });
+    const tbody = $("processTable");
+    if (!processes.length) {
+        tbody.innerHTML = `<tr><td colspan="5" class="table-message">${
+            currentProcesses.length ? "No processes match your search." : "No processes found."
+        }</td></tr>`;
+        $("processSummary").textContent = currentProcesses.length
+            ? "Try a different process name"
+            : "No process data available";
+        return;
+    }
+
+    tbody.innerHTML = processes.map(process => {
+        const name = escapeHTML(process.name);
+        const status = String(process.status || "unknown").toLowerCase();
+        const memory = Math.max(0, Math.min(100, Number(process.memory) || 0));
+        const cpu = Math.max(0, Math.min(100, Number(process.cpu) || 0));
+        return `<tr>
+            <td><span class="process-name-cell"><span class="process-avatar">${escapeHTML(process.name.charAt(0) || "?")}</span>${name}</span></td>
+            <td>${Number(process.pid)}</td>
+            <td class="memory-cell"><span class="memory-reading"><span>${cpu.toFixed(1)}%</span><span class="memory-track cpu-track"><i style="width:${cpu}%"></i></span></span></td>
+            <td class="memory-cell"><span class="memory-reading"><span>${memory.toFixed(2)}%</span><span class="memory-track"><i style="width:${memory}%"></i></span></span></td>
+            <td><span class="status-tag ${escapeHTML(status)}">${escapeHTML(status)}</span></td>
+        </tr>`;
+    }).join("");
+    $("processSummary").textContent = `Showing ${processes.length} of ${currentProcesses.length} processes`;
+}
+
+// ---------- CPU scheduling ----------
+const SAMPLE_WORKLOAD = [
+    { name: "Process A", arrival: 0, burst: 8, priority: 3 },
+    { name: "Process B", arrival: 1, burst: 4, priority: 1 },
+    { name: "Process C", arrival: 2, burst: 9, priority: 4 },
+    { name: "Process D", arrival: 3, burst: 5, priority: 2 }
+];
+const MAX_PROCESSES = 12;
+const PROCESS_COLORS = ["#80dfc0", "#91b5ff", "#d0a6ff", "#ffc27c", "#ff9eb1", "#7fd8ec", "#c8e27a", "#f5a3e6", "#a8b7ff", "#ffd88a", "#8fe3a6", "#ffb38a"];
+const algorithmGuides = {
+    "FCFS": {
+        name: "First Come, First Served", mode: "NON-PREEMPTIVE",
+        summary: "The CPU serves processes in the order they arrive, like a queue at a ticket counter.",
+        steps: ["Every arriving process joins the back of the ready queue.", "When the CPU is free, it takes the process at the front of the queue.", "That process runs its whole burst and is never interrupted.", "Repeat until every process has finished."],
+        formula: "Pick the ready process with the earliest arrival time.",
+        example: "A (burst 8) arrives at t=0 and B (burst 2) at t=1. B must wait until t=8, even though it is short.",
+        pros: ["Very simple to understand and implement", "No starvation: every process is served eventually", "Few context switches"],
+        cons: ["Convoy effect: one long job delays every short job behind it", "Average waiting time is often high", "Poor fit for interactive systems"]
+    },
+    "SJF": {
+        name: "Shortest Job First", mode: "NON-PREEMPTIVE",
+        summary: "When the CPU becomes free, the process with the shortest CPU burst runs next.",
+        steps: ["Wait until the CPU is free.", "Look at every process that has arrived and is waiting.", "Pick the one with the smallest burst time (ties go to the earlier arrival).", "Run it to completion, then choose again."],
+        formula: "Pick min(burst time) among the ready processes.",
+        example: "Ready: A (burst 9), B (burst 4), C (burst 5). B runs first, then C, then A.",
+        pros: ["Lowest average waiting time of any non-preemptive policy", "Short jobs finish quickly"],
+        cons: ["Burst times must be known or estimated in advance", "Long jobs can starve if short jobs keep arriving", "A short newcomer still waits for the running job"]
+    },
+    "SRTF": {
+        name: "Shortest Remaining Time First", mode: "PREEMPTIVE",
+        summary: "The preemptive version of SJF: the process with the least work left always runs.",
+        steps: ["Whenever a process arrives, compare the remaining time of every ready process, including the running one.", "The process with the least remaining time gets the CPU.", "If a newcomer needs less time than the running process has left, the running process is preempted.", "A preempted process returns to the ready queue with its remaining time."],
+        formula: "At every arrival, pick min(remaining time).",
+        example: "A is running with 7 units left. B arrives needing 4, so B preempts A because 4 < 7.",
+        pros: ["Lowest average waiting time of all the policies here", "Very responsive to short jobs"],
+        cons: ["Long jobs can starve", "More context switches", "Needs burst estimates"]
+    },
+    "Priority": {
+        name: "Priority Scheduling", mode: "NON-PREEMPTIVE",
+        summary: "Each process has a priority number; the most important ready process runs next.",
+        steps: ["Every process carries a priority (here, a lower number means a higher priority).", "When the CPU is free, pick the ready process with the best priority.", "It runs to completion even if a more important process arrives."],
+        formula: "Pick min(priority number) among the ready processes.",
+        example: "Ready: A (priority 3) and B (priority 1). B runs first.",
+        pros: ["Important work is served first", "Easy to map to real-world importance"],
+        cons: ["Low-priority processes can starve", "An urgent arrival still waits for the running job"]
+    },
+    "Round Robin": {
+        name: "Round Robin", mode: "TIME-SLICED",
+        summary: "Every ready process takes turns on the CPU for a fixed time slice called the quantum.",
+        steps: ["Ready processes wait in a first-in, first-out queue.", "The process at the front runs for at most one quantum.", "If it finishes, it leaves; otherwise it goes to the back of the queue.", "Processes that arrive during a turn join the queue before the preempted process."],
+        formula: "Run the front of the queue for min(quantum, remaining time).",
+        example: "With quantum 2, A (burst 5) runs 2 units, then goes to the back with 3 units left.",
+        pros: ["Fair: every process gets regular CPU time", "Good response time for interactive systems", "No starvation"],
+        cons: ["A small quantum causes many context switches", "A large quantum behaves like FCFS", "Average turnaround can be higher than SJF"]
+    }
+};
+const ALGORITHMS = Object.keys(algorithmGuides);
+const cpuState = { selected: "FCFS", comparing: false, request: 0, timer: null };
+const walk = { data: null, index: 0, timer: null, colors: new Map() };
+
+function workloadRow(job) {
+    return `<tr>
+        <td><input class="workload-input workload-name" maxlength="24" value="${escapeHTML(job.name)}" aria-label="Process name"></td>
+        <td><input class="workload-input" type="number" min="0" max="100" value="${job.arrival}" aria-label="Arrival time"></td>
+        <td><input class="workload-input" type="number" min="1" max="50" value="${job.burst}" aria-label="CPU burst"></td>
+        <td><input class="workload-input" type="number" min="1" max="10" value="${job.priority}" aria-label="Priority"></td>
+        <td><button class="remove-process" type="button" aria-label="Remove process">×</button></td>
+    </tr>`;
+}
+
+function updateWorkloadControls() {
+    const count = $("workloadTable").rows.length;
+    $("workloadBadge").textContent = plural(count, "process").toUpperCase();
+    $("addProcess").disabled = count >= MAX_PROCESSES;
+    document.querySelectorAll(".remove-process").forEach(button => { button.disabled = count === 1; });
+}
+
+function loadSample() {
+    $("workloadTable").innerHTML = SAMPLE_WORKLOAD.map(workloadRow).join("");
+    updateWorkloadControls();
+}
+
+function addProcess() {
+    const used = [...document.querySelectorAll(".workload-name")].map(input => input.value.trim().toLowerCase());
+    const letter = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].find(item => !used.includes(`process ${item.toLowerCase()}`));
+    $("workloadTable").insertAdjacentHTML("beforeend", workloadRow({ name: `Process ${letter}`, arrival: 0, burst: 5, priority: 5 }));
+    updateWorkloadControls();
+}
+
+function readWorkload() {
+    return [...$("workloadTable").rows].map(row => {
+        const [name, arrival, burst, priority] = row.querySelectorAll("input");
+        return { name: name.value, arrival: readNumber(arrival), burst: readNumber(burst), priority: readNumber(priority) };
+    });
+}
+
+// Run the selected algorithm, or all of them when comparing.
+async function runCPU() {
+    clearTimeout(cpuState.timer);
+    const request = ++cpuState.request;
+    const jobs = readWorkload();
+    const usesQuantum = cpuState.comparing || cpuState.selected === "Round Robin";
+    $("quantumField").hidden = !usesQuantum;
+    const quantum = usesQuantum ? readNumber("quantum") : 1;
+    const algorithms = cpuState.comparing ? ALGORITHMS : [cpuState.selected];
+    const status = $("workloadStatus");
+    try {
+        const results = await Promise.all(algorithms.map(algorithm => postJSON("/api/cpu", { algorithm, quantum, jobs })));
+        if (request !== cpuState.request) return; // a newer run has started
+        status.textContent = "Results are up to date";
+        status.classList.remove("has-error");
+        if (cpuState.comparing) renderComparison(results);
+        else renderSimulation(results[0]);
+    } catch (error) {
+        if (request !== cpuState.request) return;
+        stopWalkthrough();
+        status.textContent = "Please check your input";
+        status.classList.add("has-error");
+        showError("simulationResult", error);
+    }
+}
+
+function runCPUSoon() {
+    clearTimeout(cpuState.timer);
+    cpuState.timer = setTimeout(runCPU, 350);
+}
+
+function selectAlgorithm(algorithm, focus = false) {
+    const tabs = [...document.querySelectorAll(".algorithm-tab")];
+    const selected = tabs.find(tab => tab.dataset.algorithm === algorithm) || tabs[0];
+    cpuState.selected = selected.dataset.algorithm;
+    tabs.forEach(tab => {
+        const active = tab === selected;
+        tab.classList.toggle("active", active);
+        tab.setAttribute("aria-selected", String(active));
+        tab.tabIndex = active ? 0 : -1;
+    });
+    renderAlgorithmGuide(cpuState.selected);
+    $("simulationResult").setAttribute("aria-labelledby", selected.id);
+    if (focus) {
+        selected.focus();
+        selected.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    cpuState.comparing = false;
     runCPU();
+}
+
+function renderAlgorithmGuide(algorithm) {
+    const guide = algorithmGuides[algorithm];
+    const list = items => items.map(item => `<li>${escapeHTML(item)}</li>`).join("");
+    $("algorithmMode").textContent = guide.mode;
+    $("guideTitle").textContent = `How ${guide.name} works`;
+    $("guideSummary").textContent = guide.summary;
+    $("guideSteps").innerHTML = list(guide.steps);
+    $("guideFormula").textContent = guide.formula;
+    $("guideExample").textContent = guide.example;
+    $("guidePros").innerHTML = list(guide.pros);
+    $("guideCons").innerHTML = list(guide.cons);
+}
+
+function formatTime(value) {
+    return String(Number(Number(value).toFixed(2)));
+}
+
+function shortName(name) {
+    return String(name).replace(/^Process\s+/i, "P");
+}
+
+function buildColorMap(results) {
+    walk.colors = new Map(results.map((result, index) => [result.name, PROCESS_COLORS[index % PROCESS_COLORS.length]]));
+}
+
+function colorFor(name) {
+    return walk.colors.get(name) || "#91b5ff";
+}
+
+function renderSimulation(data) {
+    stopWalkthrough();
+    walk.data = data;
+    walk.index = 0;
+    buildColorMap(data.results);
+    const guide = algorithmGuides[data.algorithm];
+    const finish = data.steps.length ? data.steps[data.steps.length - 1].end : 0;
+    const stat = (label, value, hint) => `<div class="result-stat"><span>${label}</span><strong>${value}</strong><small>${escapeHTML(hint)}</small></div>`;
+
+    $("simulationResult").innerHTML = `
+        <div class="result-header">
+            <div><h3>${escapeHTML(guide.name)} results</h3><p>${plural(data.results.length, "process")} · everything finishes at t=${formatTime(finish)}</p></div>
+        </div>
+        <div class="result-stats">
+            ${stat("Average waiting", `${formatNumber(data.average_waiting)} units`, "Mean time spent in the ready queue")}
+            ${stat("Average turnaround", `${formatNumber(data.average_turnaround)} units`, "Mean time from arrival to completion")}
+            ${stat("Average response", `${formatNumber(data.average_response)} units`, "Mean time until a process first runs")}
+        </div>
+        ${renderGantt(data)}
+        ${renderWalkthrough(data)}
+        ${renderMetricsTable(data)}`;
+    showStep(0);
+}
+
+function renderGantt(data) {
+    const steps = data.steps;
+    const end = steps.length ? steps[steps.length - 1].end : 0;
+    if (!steps.length || end <= 0) return "<p class='section-description'>No execution timeline was returned.</p>";
+    const segments = steps.map((step, index) => {
+        const label = step.process ? shortName(step.process) : "Idle";
+        const title = `${step.process || "Idle"}: t=${formatTime(step.start)} → ${formatTime(step.end)}`;
+        return `<button type="button" class="gantt-segment${step.process ? "" : " gantt-idle"}" data-step="${index}" style="--segment:${step.end - step.start};--segment-color:${step.process ? colorFor(step.process) : "#283447"}" title="${escapeHTML(title)}" aria-label="Step ${index + 1}: ${escapeHTML(title)}">${escapeHTML(label)}</button>`;
+    }).join("");
+    const times = [...new Set(steps.flatMap(step => [step.start, step.end]))];
+    const ticks = times.length <= 16 ? times : [0, end / 2, end];
+    const scale = ticks.map(time => `<span style="left:${time / end * 100}%">${formatTime(time)}</span>`).join("");
+    const legend = data.results.map(result => `<span><i style="background:${colorFor(result.name)}"></i>${escapeHTML(result.name)}</span>`).join("");
+    return `<div class="timeline-heading"><span>Gantt chart · select a block to jump to that step</span><span>${formatTime(end)} time units</span></div>
+        <div class="gantt" id="ganttChart">${segments}</div>
+        <div class="gantt-scale">${scale}</div>
+        <div class="gantt-legend">${legend}</div>`;
+}
+
+function renderWalkthrough(data) {
+    const count = data.steps.length;
+    const list = data.steps.map((step, index) => `<li><button type="button" data-step="${index}"><span class="walk-list-time">t=${formatTime(step.start)}–${formatTime(step.end)}</span><span class="walk-list-dot" style="background:${step.process ? colorFor(step.process) : "#3a475c"}"></span><span><strong>${escapeHTML(step.process || "Idle")}</strong> ${escapeHTML(step.why)}${step.then ? ` ${escapeHTML(step.then)}` : ""}</span></button></li>`).join("");
+    return `<section class="walkthrough" id="walkthrough" tabindex="0" aria-label="Step-by-step walkthrough. Use the left and right arrow keys to move between steps.">
+        <div class="walk-head">
+            <div><p class="eyebrow">STEP-BY-STEP WALKTHROUGH</p><h4>How ${escapeHTML(algorithmGuides[data.algorithm].name)} scheduled this workload</h4></div>
+            <div class="walk-controls" role="group" aria-label="Walkthrough controls">
+                <button type="button" class="walk-button" data-walk="first" aria-label="First step" title="First step">⏮</button>
+                <button type="button" class="walk-button" data-walk="prev" aria-label="Previous step" title="Previous step (←)">‹ Prev</button>
+                <button type="button" class="walk-button walk-play" data-walk="play" id="walkPlay">▶ Play</button>
+                <button type="button" class="walk-button" data-walk="next" aria-label="Next step" title="Next step (→)">Next ›</button>
+                <button type="button" class="walk-button" data-walk="last" aria-label="Last step" title="Last step">⏭</button>
+            </div>
+        </div>
+        <input id="walkSlider" class="walk-slider" type="range" min="0" max="${Math.max(0, count - 1)}" value="0" aria-label="Choose a step">
+        <div id="walkCard" class="walk-card" aria-live="polite"></div>
+        <details class="walk-all"><summary>Show all ${plural(count, "step")}</summary><ol class="walk-list">${list}</ol></details>
+    </section>`;
+}
+
+function renderMetricsTable(data) {
+    const cell = (value, formula) => `<td><strong>${formatTime(value)}</strong><small>${formula}</small></td>`;
+    const rows = data.results.map(result => `<tr>
+        <td><span class="process-tag"><i style="background:${colorFor(result.name)}"></i>${escapeHTML(result.name)}</span></td>
+        <td>${formatTime(result.arrival)}</td><td>${formatTime(result.burst)}</td><td>${formatTime(result.priority)}</td>
+        <td>${formatTime(result.started)}</td><td>${formatTime(result.completion)}</td>
+        ${cell(result.turnaround, `${formatTime(result.completion)} − ${formatTime(result.arrival)}`)}
+        ${cell(result.waiting, `${formatTime(result.turnaround)} − ${formatTime(result.burst)}`)}
+        ${cell(result.response, `${formatTime(result.started)} − ${formatTime(result.arrival)}`)}
+    </tr>`).join("");
+    return `<div class="metrics-explainer">
+        <div class="timeline-heading"><span>How the metrics are calculated</span><span>Averages = column total ÷ ${data.results.length}</span></div>
+        <div class="formula-chips">
+            <span><b>Turnaround</b> = Completion − Arrival</span>
+            <span><b>Waiting</b> = Turnaround − Burst</span>
+            <span><b>Response</b> = First run − Arrival</span>
+        </div>
+        <div class="table-wrap results-table"><table>
+            <thead><tr><th>PROCESS</th><th>ARRIVAL</th><th>BURST</th><th>PRIORITY</th><th>FIRST RUN</th><th>COMPLETION</th><th>TURNAROUND</th><th>WAITING</th><th>RESPONSE</th></tr></thead>
+            <tbody>${rows}</tbody>
+            <tfoot><tr><td colspan="6">Average</td><td>${formatNumber(data.average_turnaround)}</td><td>${formatNumber(data.average_waiting)}</td><td>${formatNumber(data.average_response)}</td></tr></tfoot>
+        </table></div>
+    </div>`;
+}
+
+function showStep(index) {
+    if (!walk.data || !walk.data.steps.length || !$("walkCard")) return;
+    const steps = walk.data.steps;
+    walk.index = Math.max(0, Math.min(steps.length - 1, index));
+    const step = steps[walk.index];
+    document.querySelectorAll("#ganttChart .gantt-segment").forEach(segment => {
+        const position = Number(segment.dataset.step);
+        segment.classList.toggle("is-current", position === walk.index);
+        segment.classList.toggle("is-future", position > walk.index);
+    });
+    document.querySelectorAll(".walk-list button").forEach(button => {
+        button.classList.toggle("is-current", Number(button.dataset.step) === walk.index);
+    });
+    $("walkSlider").value = walk.index;
+    const duration = Number(formatTime(step.end - step.start));
+    const chips = (items, selected) => items.map(item => `<span class="walk-chip${item.name === selected ? " is-selected" : ""}"><i style="background:${colorFor(item.name)}"></i>${escapeHTML(item.name)}${item.note ? `<small>${escapeHTML(item.note)}</small>` : ""}</span>`).join("");
+    const title = step.process
+        ? `<i style="background:${colorFor(step.process)}"></i>${escapeHTML(step.process)} ${walk.index > 0 && steps[walk.index - 1].process === step.process ? "keeps the CPU" : "gets the CPU"}`
+        : `<i class="idle-dot"></i>The CPU is idle`;
+    const finished = walk.data.results.filter(result => result.completion <= step.end).map(result => result.name);
+    $("walkCard").innerHTML = `
+        <div class="walk-time"><span>Step ${walk.index + 1} of ${steps.length}</span><strong>t = ${formatTime(step.start)} → ${formatTime(step.end)}</strong><span>${plural(duration, "unit")}</span></div>
+        <h5 class="walk-title">${title}</h5>
+        ${step.arrived.length ? `<div class="walk-row"><span class="walk-label">Just arrived</span><div class="walk-chips">${chips(step.arrived.map(name => ({ name })), null)}</div></div>` : ""}
+        ${step.ready.length ? `<div class="walk-row"><span class="walk-label">Ready queue at t=${formatTime(step.start)}</span><div class="walk-chips">${chips(step.ready, step.process)}</div></div>` : ""}
+        <p class="walk-reason"><b>Why?</b> ${escapeHTML(step.why)}</p>
+        ${step.then ? `<p class="walk-outcome"><b>Then:</b> ${escapeHTML(step.then)}</p>` : ""}
+        <p class="walk-progress">Finished by t=${formatTime(step.end)}: ${finished.length ? finished.map(escapeHTML).join(", ") : "none yet"}</p>`;
+    const atEnd = walk.index === steps.length - 1;
+    document.querySelectorAll('[data-walk="first"], [data-walk="prev"]').forEach(button => { button.disabled = walk.index === 0; });
+    document.querySelectorAll('[data-walk="next"], [data-walk="last"]').forEach(button => { button.disabled = atEnd; });
+    if (atEnd && walk.timer) stopWalkthrough();
+}
+
+function stopWalkthrough() {
+    window.clearInterval(walk.timer);
+    walk.timer = null;
+    if ($("walkPlay")) $("walkPlay").textContent = "▶ Play";
+}
+
+function toggleWalkthrough() {
+    if (walk.timer) { stopWalkthrough(); return; }
+    if (!walk.data) return;
+    if (walk.data.steps.length < 2) return;
+    if (walk.index >= walk.data.steps.length - 1) showStep(0);
+    $("walkPlay").textContent = "❚❚ Pause";
+    walk.timer = window.setInterval(() => showStep(walk.index + 1), 1400);
+}
+
+function handleWalkControl(action) {
+    if (action === "play") { toggleWalkthrough(); return; }
+    stopWalkthrough();
+    const targets = { first: 0, prev: walk.index - 1, next: walk.index + 1, last: Infinity };
+    showStep(targets[action]);
+}
+
+function renderComparison(comparisons) {
+    stopWalkthrough();
+    walk.data = null;
+    const bestOf = key => Math.min(...comparisons.map(item => item[key]));
+    const best = { waiting: bestOf("average_waiting"), turnaround: bestOf("average_turnaround"), response: bestOf("average_response") };
+    const worstWait = Math.max(...comparisons.map(item => item.average_waiting)) || 1;
+    const winners = key => comparisons.filter(item => item[`average_${key}`] === best[key]).map(item => algorithmGuides[item.algorithm].name).join(", ");
+    const mark = (value, target) => value === target ? "is-best" : "";
+    const rows = comparisons.map(item => `<tr data-algorithm="${escapeHTML(item.algorithm)}" tabindex="0" title="Open ${escapeHTML(algorithmGuides[item.algorithm].name)} with its walkthrough">
+        <td><strong>${escapeHTML(algorithmGuides[item.algorithm].name)}</strong></td>
+        <td class="compare-wait ${mark(item.average_waiting, best.waiting)}"><span>${formatNumber(item.average_waiting)}</span><span class="compare-bar"><i style="width:${item.average_waiting / worstWait * 100}%"></i></span></td>
+        <td class="${mark(item.average_turnaround, best.turnaround)}">${formatNumber(item.average_turnaround)}</td>
+        <td class="${mark(item.average_response, best.response)}">${formatNumber(item.average_response)}</td>
+    </tr>`).join("");
+    $("simulationResult").innerHTML = `<div class="result-header"><div><h3>Algorithm comparison</h3><p>The same ${plural(comparisons[0].results.length, "process")} in every algorithm. Lower times are better; the best value in each column is highlighted.</p></div><span class="result-badge">${ALGORITHMS.length} algorithms</span></div>
+        <div class="compare-summary">
+            <p><b>Lowest average waiting:</b> ${escapeHTML(winners("waiting"))}</p>
+            <p><b>Fastest average response:</b> ${escapeHTML(winners("response"))}</p>
+            <p class="compare-tip">Select any row to open that algorithm with its step-by-step walkthrough.</p>
+        </div>
+        <div class="table-wrap"><table class="comparison-table"><thead><tr><th>ALGORITHM</th><th>AVG. WAITING</th><th>AVG. TURNAROUND</th><th>AVG. RESPONSE</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+// ---------- Memory ----------
+const MEMORY_GUIDES = {
+    "FIFO": "FIFO removes the page that has been in memory the longest.",
+    "LRU": "LRU (Least Recently Used) removes the page that has not been used for the longest time.",
+    "Optimal": "Optimal removes the page that will not be needed for the longest time. It gives the fewest faults, but a real system cannot know the future."
+};
+
+function renderMemory(data, frameCount) {
+    const frames = [...Array(frameCount).keys()];
+    const rows = data.steps.map((step, index) => `<tr class="${step.fault ? "fault-row" : "hit-row"}"><td>${index + 1}</td><td>${step.page}</td>${frames.map(frame => `<td>${step.frames[frame] ?? "–"}</td>`).join("")}<td><span class="result-badge ${step.fault ? "fault-badge" : "hit-badge"}">${step.fault ? "FAULT" : "HIT"}</span></td></tr>`).join("");
+    $("memoryResult").innerHTML = `<div class="module-result-head"><strong>${data.algorithm} page replacement</strong><span>${plural(data.faults, "page fault")} (not in memory) · ${plural(data.hits, "hit")} (already in memory)</span></div>
+        <div class="table-wrap"><table class="module-data-table"><thead><tr><th>STEP</th><th>PAGE</th>${frames.map(frame => `<th>FRAME ${frame + 1}</th>`).join("")}<th>RESULT</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+async function runMemory(compare) {
+    $("memoryGuide").textContent = MEMORY_GUIDES[$("memoryAlgorithm").value];
+    const algorithms = compare ? Object.keys(MEMORY_GUIDES) : [$("memoryAlgorithm").value];
+    const pages = readList($("pageReferences").value);
+    const frames = readNumber("memoryFrames");
+    try {
+        const results = await Promise.all(algorithms.map(algorithm => postJSON("/api/memory", { algorithm, pages, frames })));
+        if (compare) renderTable("memoryResult", "Page replacement comparison", "PAGE FAULTS", results, data => data.faults);
+        else renderMemory(results[0], frames);
+    } catch (error) { showError("memoryResult", error); }
+}
+
+// Comparison table shared by memory and disk
+function renderTable(id, title, column, results, score) {
+    const best = Math.min(...results.map(score));
+    const rows = results.map(data => `<tr class="${score(data) === best ? "best-row" : ""}"><td>${data.algorithm}${score(data) === best ? " · Best" : ""}</td><td>${score(data)}</td></tr>`).join("");
+    $(id).innerHTML = `<div class="module-result-head"><strong>${title}</strong><span>Lower is better</span></div>
+        <div class="table-wrap"><table class="module-data-table"><thead><tr><th>ALGORITHM</th><th>${column}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+// ---------- Disk ----------
+const DISK_GUIDES = {
+    "FCFS": "FCFS visits the requests in the order they came.",
+    "SSTF": "SSTF (Shortest Seek Time First) always goes to the closest request.",
+    "SCAN": "SCAN moves up to the end like an elevator, then turns around and serves the rest.",
+    "C-SCAN": "C-SCAN moves up to the end, jumps back to 0, then moves up again."
+};
+
+function renderDisk(data, lastCylinder) {
+    const last = Math.max(1, data.path.length - 1);
+    const points = data.path.map((cylinder, index) => [10 + cylinder / lastCylinder * 980, 12 + index / last * 136, cylinder]);
+    $("diskResult").innerHTML = `<div class="module-result-head"><strong>${data.algorithm} seek path</strong><span>Total head movement: ${data.total_seek} cylinders</span></div>
+        <svg class="disk-plot" viewBox="0 0 1000 160" role="img" aria-label="Disk head movement path"><line x1="10" y1="150" x2="990" y2="150"></line><polyline pathLength="1800" points="${points.map(([x, y]) => `${x},${y}`).join(" ")}"></polyline>${points.map(([x, y, cylinder]) => `<circle cx="${x}" cy="${y}" r="5"><title>Cylinder ${cylinder}</title></circle>`).join("")}</svg>
+        <div class="disk-scale"><span>0</span><span>${Math.round(lastCylinder / 2)}</span><span>${lastCylinder}</span></div>
+        <p class="sequence-line"><strong>Head order:</strong> ${data.path.map(cylinder => `<span>${cylinder}</span>`).join(" → ")}</p>`;
+}
+
+async function runDisk(compare) {
+    $("diskGuide").textContent = DISK_GUIDES[$("diskAlgorithm").value];
+    const algorithms = compare ? Object.keys(DISK_GUIDES) : [$("diskAlgorithm").value];
+    const input = { requests: readList($("diskRequests").value), head: readNumber("diskHead"), last_cylinder: readNumber("maxCylinder") };
+    try {
+        const results = await Promise.all(algorithms.map(algorithm => postJSON("/api/disk", { ...input, algorithm })));
+        if (compare) renderTable("diskResult", "Disk scheduling comparison", "TOTAL HEAD MOVEMENT", results, data => data.total_seek);
+        else renderDisk(results[0], input.last_cylinder);
+    } catch (error) { showError("diskResult", error); }
+}
+
+// ---------- Deadlock ----------
+async function runBanker() {
+    const readRows = id => $(id).value.trim().split("\n").map(readList);
+    try {
+        const data = await postJSON("/api/deadlock", {
+            allocation: readRows("bankerAllocation"), maximum: readRows("bankerMaximum"), available: readList($("bankerAvailable").value)
+        });
+        const message = data.safe
+            ? `Every process can finish in this order: ${data.steps.map(step => step.process).join(" → ")}`
+            : `A deadlock could happen. Not enough resources are free for: ${data.stuck.join(", ")}`;
+        const rows = data.steps.map((step, index) => `<tr><td>${index + 1}</td><td>${step.process}</td><td>${step.need.join(" ")}</td><td>${step.before.join(" ")}</td><td>${step.after.join(" ")}</td></tr>`).join("");
+        $("bankerResult").innerHTML = `<div class="safety-result ${data.safe ? "safe" : "unsafe"}"><span class="safety-mark">${data.safe ? "✓" : "!"}</span><div><strong>${data.safe ? "Safe state" : "Unsafe state"}</strong><p>${message}</p></div></div>
+            ${rows && `<div class="table-wrap"><table class="module-data-table"><thead><tr><th>STEP</th><th>PROCESS</th><th>STILL NEEDS</th><th>FREE BEFORE</th><th>FREE AFTER IT FINISHES</th></tr></thead><tbody>${rows}</tbody></table></div>`}`;
+    } catch (error) { showError("bankerResult", error); }
+}
+
+// ---------- Pages ----------
+const PAGES = { dashboard: "DASHBOARD", cpu: "CPU SCHEDULING", memory: "MEMORY MANAGER", disk: "DISK SCHEDULING", deadlock: "DEADLOCK & SAFETY" };
+
+function showPage() {
+    const wanted = location.hash.slice(1);
+    const page = PAGES[wanted] ? wanted : "dashboard";
+    document.querySelectorAll("[data-view-page]").forEach(section => { section.hidden = section.dataset.viewPage !== page; });
+    document.querySelectorAll(".nav-link").forEach(link => {
+        link.classList.toggle("active", link.dataset.view === page);
+        if (link.dataset.view === page) link.setAttribute("aria-current", "page");
+        else link.removeAttribute("aria-current");
+    });
+    $("breadcrumbCurrent").textContent = PAGES[page];
+    stopWalkthrough();
+    window.scrollTo(0, 0);
+    if (page === "dashboard") drawResourceChart();
+}
+
+// ---------- Buttons and inputs ----------
+document.querySelectorAll(".quick-action").forEach(button => button.addEventListener("click", () => { location.hash = button.dataset.view; }));
+document.querySelectorAll(".chart-tab").forEach(button => button.addEventListener("click", () => {
+    selectedChart = button.dataset.chart;
+    document.querySelectorAll(".chart-tab").forEach(tab => {
+        tab.classList.toggle("active", tab === button);
+        tab.setAttribute("aria-pressed", String(tab === button));
+    });
+    drawResourceChart();
+}));
+$("refreshButton").addEventListener("click", loadSystem);
+$("processSearch").addEventListener("input", renderProcesses);
+$("processSort").addEventListener("change", renderProcesses);
+$("pauseMonitor").addEventListener("click", () => {
+    paused = !paused;
+    $("pauseMonitor").textContent = paused ? "Resume live updates" : "Pause live updates";
 });
-$("resetJobs").addEventListener("click", () => { resetJobs(); runCPU(); });
-$("jobTable").addEventListener("click", event => {
-    if (!event.target.matches(".remove")) return;
+
+$("algorithmTabs").addEventListener("click", event => {
+    const tab = event.target.closest(".algorithm-tab");
+    if (tab) selectAlgorithm(tab.dataset.algorithm);
+});
+$("algorithmTabs").addEventListener("keydown", event => {
+    const move = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (!move) return;
+    event.preventDefault();
+    const next = (ALGORITHMS.indexOf(cpuState.selected) + move + ALGORITHMS.length) % ALGORITHMS.length;
+    selectAlgorithm(ALGORITHMS[next], true);
+});
+$("workloadTable").addEventListener("input", runCPUSoon);
+$("quantum").addEventListener("input", runCPUSoon);
+$("addProcess").addEventListener("click", () => { addProcess(); runCPU(); });
+$("restoreWorkload").addEventListener("click", () => { loadSample(); runCPU(); });
+$("workloadTable").addEventListener("click", event => {
+    if (!event.target.matches(".remove-process")) return;
     event.target.closest("tr").remove();
-    updateJobButtons();
+    updateWorkloadControls();
     runCPU();
 });
-$("cpuResult").addEventListener("click", event => {
-    const button = event.target.closest("button");
-    if (!button) return;
-    if (button.id === "playSteps") return togglePlaying();
-    stopPlaying();
-    if (button.id === "prevStep") showStep(stepIndex - 1);
-    else if (button.id === "nextStep") showStep(stepIndex + 1);
-    else showStep(Number(button.dataset.step));
+$("runSimulation").addEventListener("click", () => { cpuState.comparing = false; runCPU(); });
+$("compareSimulation").addEventListener("click", () => { cpuState.comparing = true; runCPU(); });
+$("simulationResult").addEventListener("click", event => {
+    const control = event.target.closest("[data-walk]");
+    const step = event.target.closest("[data-step]");
+    const row = event.target.closest("tr[data-algorithm]");
+    if (control) handleWalkControl(control.dataset.walk);
+    else if (step) { stopWalkthrough(); showStep(Number(step.dataset.step)); }
+    else if (row) selectAlgorithm(row.dataset.algorithm);
 });
-let bankerTimer;
-$("page-deadlock").addEventListener("input", () => { clearTimeout(bankerTimer); bankerTimer = setTimeout(runBanker, 300); });
-$("resetBanker").addEventListener("click", resetBanker);
+$("simulationResult").addEventListener("input", event => { stopWalkthrough(); showStep(Number(event.target.value)); });
+$("simulationResult").addEventListener("keydown", event => {
+    const row = event.target.closest("tr[data-algorithm]");
+    if (row && event.key === "Enter") selectAlgorithm(row.dataset.algorithm);
+    const move = { ArrowRight: "next", ArrowLeft: "prev" }[event.key];
+    if (move && event.target.closest("#walkthrough") && event.target.id !== "walkSlider") handleWalkControl(move);
+});
+
+$("runMemory").addEventListener("click", () => runMemory(false));
+$("compareMemory").addEventListener("click", () => runMemory(true));
+$("memoryAlgorithm").addEventListener("change", () => runMemory(false));
+$("runDisk").addEventListener("click", () => runDisk(false));
+$("compareDisk").addEventListener("click", () => runDisk(true));
+$("diskAlgorithm").addEventListener("change", () => runDisk(false));
+$("runBanker").addEventListener("click", runBanker);
+
+// ---------- Start ----------
 window.addEventListener("hashchange", showPage);
+window.addEventListener("resize", drawResourceChart);
+loadSample();
+selectAlgorithm("FCFS");
+runMemory(false);
+runDisk(false);
+runBanker();
 showPage();
-setInterval(loadSystem, 3000);
+loadSystem();
+setInterval(() => { if (!paused && !document.hidden) loadSystem(); }, 2000);

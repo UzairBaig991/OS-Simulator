@@ -1,5 +1,4 @@
 import os
-import platform
 import time
 
 import psutil
@@ -33,13 +32,13 @@ def check_choice(value, choices):
 
 
 def check_jobs(jobs):
-    if not isinstance(jobs, list) or not 1 <= len(jobs) <= 8:
-        raise ValueError("Enter between 1 and 8 processes.")
+    if not isinstance(jobs, list) or not 1 <= len(jobs) <= 12:
+        raise ValueError("Enter between 1 and 12 processes.")
     clean = []
     for job in jobs:
         name = job.get("name") if isinstance(job, dict) else None
-        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 12:
-            raise ValueError("Each process needs a name of 1 to 12 characters.")
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 24:
+            raise ValueError("Each process needs a name of 1 to 24 characters.")
         name = name.strip()
         if any(name.lower() == other["name"].lower() for other in clean):
             raise ValueError("Process names must be different.")
@@ -57,9 +56,10 @@ def check_jobs(jobs):
 def schedule_cpu(jobs, algorithm, quantum):
     """Run one CPU scheduling algorithm and explain every decision."""
     remaining = [job["burst"] for job in jobs]
+    started = [None] * len(jobs)
     finished = [None] * len(jobs)
     waiting_to_arrive = sorted(range(len(jobs)), key=lambda i: jobs[i]["arrival"])
-    queue, steps, clock = [], [], 0
+    queue, steps, clock, announced = [], [], 0, 0
 
     # How each algorithm picks a process, the value shown to the user, and the reason.
     rules = {
@@ -79,7 +79,7 @@ def schedule_cpu(jobs, algorithm, quantum):
     while queue or waiting_to_arrive:
         if not queue:
             next_arrival = jobs[waiting_to_arrive[0]]["arrival"]
-            steps.append({"start": clock, "end": next_arrival, "process": None, "ready": [],
+            steps.append({"start": clock, "end": next_arrival, "process": None, "ready": [], "arrived": [],
                           "why": "No process has arrived yet, so the CPU waits.", "then": ""})
             clock = next_arrival
             admit_arrivals()
@@ -99,6 +99,10 @@ def schedule_cpu(jobs, algorithm, quantum):
             run_for = min(run_for, jobs[waiting_to_arrive[0]]["arrival"] - clock)
 
         start = clock
+        if started[current] is None:
+            started[current] = start
+        arrived = [job["name"] for job in jobs if announced <= job["arrival"] <= start]
+        announced = start + 1
         clock += run_for
         remaining[current] -= run_for
         admit_arrivals()
@@ -110,19 +114,22 @@ def schedule_cpu(jobs, algorithm, quantum):
             queue.append(current)
             then = (f"Its time slice ends, so {name} goes to the back of the queue." if algorithm == "Round Robin"
                     else f"A new process arrives at time {clock}, so the CPU compares again.")
-        steps.append({"start": start, "end": clock, "process": name, "ready": ready, "why": why, "then": then})
+        steps.append({"start": start, "end": clock, "process": name, "ready": ready, "arrived": arrived,
+                      "why": why, "then": then})
 
     results = []
     for i, job in enumerate(jobs):
         turnaround = finished[i] - job["arrival"]
         results.append({**job, "completion": finished[i], "turnaround": turnaround,
-                        "waiting": turnaround - job["burst"]})
+                        "waiting": turnaround - job["burst"], "started": started[i],
+                        "response": started[i] - job["arrival"]})
 
     def average(field):
         return round(sum(result[field] for result in results) / len(results), 2)
 
     return {"algorithm": algorithm, "steps": steps, "results": results,
-            "average_waiting": average("waiting"), "average_turnaround": average("turnaround")}
+            "average_waiting": average("waiting"), "average_turnaround": average("turnaround"),
+            "average_response": average("response")}
 
 
 def replace_pages(pages, frame_count, algorithm):
@@ -211,9 +218,8 @@ def index():
 @app.route("/api/system")
 def system():
     memory = psutil.virtual_memory()
-    disk = psutil.disk_usage(os.path.abspath(os.sep))
     processes = []
-    for process in psutil.process_iter(["pid", "name", "cpu_percent", "memory_percent"]):
+    for process in psutil.process_iter(["pid", "name", "cpu_percent", "memory_percent", "status"]):
         info = process.info
         processes.append({
             "pid": info["pid"],
@@ -221,20 +227,15 @@ def system():
             # psutil counts 100% per core; show the share of the whole CPU instead.
             "cpu": round(min(100, (info["cpu_percent"] or 0) / CPU_COUNT), 1),
             "memory": round(info["memory_percent"] or 0, 1),
+            "status": info["status"] or "unknown",
         })
-    top = sorted(processes, key=lambda p: (p["cpu"], p["memory"]), reverse=True)[:10]
     return jsonify({
         "cpu": psutil.cpu_percent(interval=0.2),
         "memory": memory.percent,
         "memory_used": round(memory.used / 1024 ** 3, 1),
         "memory_total": round(memory.total / 1024 ** 3, 1),
-        "disk": disk.percent,
-        "disk_used": round(disk.used / 1024 ** 3, 1),
-        "disk_total": round(disk.total / 1024 ** 3, 1),
-        "process_count": len(processes),
         "uptime": int(time.time() - psutil.boot_time()),
-        "os": f"{platform.system()} · {CPU_COUNT} CPU cores",
-        "top_processes": top,
+        "processes": processes,
     })
 
 
